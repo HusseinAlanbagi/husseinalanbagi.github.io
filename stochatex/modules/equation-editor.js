@@ -15,6 +15,12 @@ export default {
     // gen changes whenever the panel is pointed at another equation (another file, project or maths part): the
     // editor then starts a fresh Undo history, so Undo can never put one equation's old text into another
     let gen = 0;
+    // the editor the panel works with: the one last clicked (the split screen's second pane, or the main editor)
+    let lv = null;
+    const LV = () => lv || ctx.editor.view;
+    const lvText = () => LV().state.doc.toString();
+    const lvSel = () => { const r = LV().state.selection.main; return { from: r.from, to: r.to }; };
+    const lvPos = () => LV().state.selection.main.head;
     // maths that is not in the source as it is (e.g. in a table cell being edited): another module hands it over
     // with { latex, where, onChange(latex), onClose() } and gets every change back
     let target = null;
@@ -48,15 +54,16 @@ export default {
       wrap.append(el); document.body.classList.add('eq-side');
       side = { el, id }; syncBtn(); where();
     }
-    const where = () => { const w = side?.el.querySelector('.eqside-where'); if (!w) return; w.textContent = target ? '· ' + (target.where || 'maths') + ', linked' : linkRange ? `· line ${ctx.editor.view.state.doc.lineAt(Math.min(linkRange.from, ctx.editor.view.state.doc.length)).number}, linked to the paper` : '· a new equation, inserted at the cursor as you type'; };
+    const where = () => { const w = side?.el.querySelector('.eqside-where'); if (!w) return; w.textContent = target ? '· ' + (target.where || 'maths') + ', linked' : linkRange ? `· line ${LV().state.doc.lineAt(Math.min(linkRange.from, LV().state.doc.length)).number}${lv && lv !== ctx.editor.view ? " (second pane)" : ""}, linked to the paper` : '· a new equation, inserted at the cursor as you type'; };
     // start a live link to the equation at the cursor (or to a new one); returns the channel id
     function link() {
-      if (!/\.(tex|ltx)$/i.test(ctx.project.activeFile || '')) { ctx.ui.toast('Open a .tex file first.'); return null; }
-      const r = findMath(ctx.editor.getText(), ctx.editor.getCursor().pos);
+      lv = ctx.editor.activeView || ctx.editor.view;
+      if (!/\.(tex|ltx)$/i.test((ctx.editor.activePath || ctx.project.activeFile) || '')) { ctx.ui.toast('Open a .tex file first.'); return null; }
+      const r = findMath(lvText(), lvPos());
       if (chan) { linkPost({ type: 'gone' }); unlink(); }
       const id = Math.random().toString(36).slice(2, 10);
       chan = new BroadcastChannel('stochatex-eq-' + id);
-      linkRange = r ? { ...r } : null; newAt = r ? null : ctx.editor.getSelection(); linkText = null; gen++;
+      linkRange = r ? { ...r } : null; newAt = r ? null : lvSel(); linkText = null; gen++;
       chan.onmessage = onLinkMsg;
       return id;
     }
@@ -71,9 +78,9 @@ export default {
     const strip = (x) => { const m = /^\s*(?:\$([\s\S]*)\$|\\\(([\s\S]*)\\\))\s*$/.exec(x || ''); return (m ? (m[1] ?? m[2]) : (x || '')).trim(); };
     function insertNew(latex) {
       if (!/^\s*(\\begin\{|\\\[|\$|\\\()/.test(latex)) latex = `\\begin{equation}\n  ${latex}\n\\end{equation}`;
-      const sel = newAt || ctx.editor.getSelection(), text = ctx.editor.getText();
+      const sel = newAt || lvSel(), text = lvText();
       const pre = sel.from > 0 && text[sel.from - 1] !== '\n' ? '\n' : '', post = text[sel.to] && text[sel.to] !== '\n' ? '\n' : '';
-      ctx.editor.view.dispatch({ changes: { from: sel.from, to: sel.to, insert: pre + latex + post }, userEvent: 'input' });
+      LV().dispatch({ changes: { from: sel.from, to: sel.to, insert: pre + latex + post }, userEvent: 'input' });
       linkRange = { from: sel.from + pre.length, to: sel.from + pre.length + latex.length }; newAt = null; where();
       return latex;
     }
@@ -86,24 +93,27 @@ export default {
         else if (d.type === 'closed' && !side) unlink();
         return;
       }
-      if (d.type === 'ready') { linkText = linkRange ? ctx.editor.view.state.sliceDoc(linkRange.from, linkRange.to) : ''; linkPost({ type: 'set', latex: linkText, theme: document.documentElement.dataset.theme, focus: true }); }
+      if (d.type === 'ready') { linkText = linkRange ? LV().state.sliceDoc(linkRange.from, linkRange.to) : ''; linkPost({ type: 'set', latex: linkText, theme: document.documentElement.dataset.theme, focus: true }); }
       else if (d.type === 'change') {
         const latex = d.latex || '';
         if (!linkRange) { if (!latex.trim()) return; linkText = insertNew(latex); if (linkText !== latex) linkPost({ type: 'set', latex: linkText, focus: false }); return; }
-        const cur = ctx.editor.view.state.sliceDoc(linkRange.from, linkRange.to);
+        const cur = LV().state.sliceDoc(linkRange.from, linkRange.to);
         linkText = latex; if (cur === latex) return;
         const at = linkRange.from;
-        ctx.editor.view.dispatch({ changes: { from: linkRange.from, to: linkRange.to, insert: latex }, userEvent: 'input' });
+        LV().dispatch({ changes: { from: linkRange.from, to: linkRange.to, insert: latex }, userEvent: 'input' });
         linkRange = { from: at, to: at + latex.length };
       } else if (d.type === 'close-panel') closeSide();
       else if (d.type === 'closed' && !side) unlink();
     }
     // the side panel follows the cursor to another equation
-    ctx.on('cursor', () => {
+    const follow = (v) => {
       if (!side || !chan || target) return;
-      const r = findMath(ctx.editor.getText(), ctx.editor.getCursor().pos);
-      if (r && (!linkRange || r.from !== linkRange.from)) { linkRange = { ...r }; newAt = null; gen++; linkText = ctx.editor.view.state.sliceDoc(r.from, r.to); linkPost({ type: 'set', latex: linkText, focus: false }); where(); }
-    });
+      if (v !== LV()) { lv = v; linkRange = null; }          // you moved to the other pane: the panel follows you there
+      const r = findMath(lvText(), lvPos());
+      if (r && (!linkRange || r.from !== linkRange.from)) { linkRange = { ...r }; newAt = null; gen++; linkText = LV().state.sliceDoc(r.from, r.to); linkPost({ type: 'set', latex: linkText, focus: false }); where(); }
+    };
+    ctx.on('cursor', () => follow(ctx.editor.view));
+    ctx.on('pane-cursor', (p) => follow(p.view));
     ctx.on('open', () => { if (side) closeSide(); });
     function openFull(tab) {
       if (!tab) return openSide();
@@ -119,7 +129,7 @@ export default {
     ctx.onDispose(() => { removeEventListener('stochatex:open-math', onOpenMath); removeEventListener('stochatex:close-math', onCloseMath); });
     // keep the linked equation in place while the text around it changes, and show source edits in the editor
     ctx.editor.addExtension(EditorView.updateListener.of((u) => {
-      if (!u.docChanged || !linkRange) return;
+      if (!u.docChanged || !linkRange || u.view !== LV()) return;     // the linked editor only (a shared file changes in both)
       linkRange = { from: u.changes.mapPos(linkRange.from, -1), to: u.changes.mapPos(linkRange.to, 1) };
       clearTimeout(linkTimer);
       linkTimer = setTimeout(() => { if (!chan || !linkRange) return; const t = u.view.state.sliceDoc(linkRange.from, linkRange.to); if (t !== linkText) { linkText = t; linkPost({ type: 'set', latex: t, focus: false }); } }, 150);

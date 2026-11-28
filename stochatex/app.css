@@ -312,3 +312,23 @@ body.eq-side.side-off.pdf-off #work { grid-template-columns: var(--rail-w) 0 0 m
 
 .ed2.unlocked .ed2-bar { background: color-mix(in srgb, #d99a1e 14%, var(--panel)); }
 .ed2.unlocked .ed2-lock { color: #9a5d00; }
+
+/* split screen: the pane you work in (Ctrl+J, PDF clicks, search results and the equation panel go there) */
+#edrow > #ed.cm-active-pane .cm-editor, #edrow .ed2-body.cm-active-pane .cm-editor { box-shadow: inset 0 2px 0 var(--accent); }
+/* one status chip beside Compile: saved · PDF time; amber when the PDF is out of date, red when something needs you */
+.status.vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.state-chip { flex-shrink: 0; display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--line); background: var(--panel); color: var(--muted); font: 500 11.5px var(--ui); padding: 3px 9px; border-radius: 999px; cursor: pointer; white-space: nowrap; max-width: 280px; overflow: hidden; font-variant-numeric: tabular-nums; }
+.state-chip:hover { color: var(--ink); border-color: var(--accent); }
+.state-chip .sc-part { display: inline-flex; align-items: center; gap: 3px; overflow: hidden; text-overflow: ellipsis; }
+.state-chip .sc-tick { color: var(--ok); font-weight: 700; }
+.state-chip .sc-dot { opacity: .6; }
+.state-chip.warn { border-color: var(--warn); background: color-mix(in srgb, var(--warn) 12%, transparent); color: var(--warn); }
+.state-chip.bad { border-color: var(--err); background: color-mix(in srgb, var(--err) 10%, transparent); color: var(--err); }
+.state-chip .sc-bad { font-weight: 600; }
+.state-chip .sc-spin { width: 8px; height: 8px; border: 2px solid var(--accent); border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .state-chip .sc-spin { animation: none; } }
+/* the section line's menu */
+.menu:has(.sec-item) { max-height: 60vh; overflow: auto; }
+.sec-item { display: inline-flex; gap: 6px; } .sec-item.cur { font-weight: 600; color: var(--accent); }
+.sec-num { color: var(--muted); font-variant-numeric: tabular-nums; }
+#edrow > #ed.cm-active-pane .cm-secline, #edrow .ed2-body.cm-active-pane .cm-secline { box-shadow: inset 0 2px 0 var(--accent); }

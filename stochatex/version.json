@@ -1,8 +1,8 @@
 {
- "v": "2488aaffa8",
+ "v": "be963bd186",
  "files": {
-  "app.css": "81fbe55754",
-  "core.js": "fe8021e650",
+  "app.css": "468c81de09",
+  "core.js": "a6842ae9fb",
   "pdfwin.js": "331affa1f3",
   "engine-worker.js": "76f66486ad",
   "equation/brackets.js": "55b57fb0f8",
@@ -11,7 +11,7 @@
   "modules/brackets.js": "fcf3ac5868",
   "modules/dark-mode.js": "fbf1483daf",
   "modules/dynare.js": "9c0dd5c087",
-  "modules/equation-editor.js": "213319ceb5",
+  "modules/equation-editor.js": "89fa0ec3ca",
   "modules/formatting.js": "cffb51f8b7",
   "modules/irf-figures.js": "c6f8e6d11a",
   "modules/lib/clean.js": "6170077d98",
@@ -26,8 +26,8 @@
   "modules/navigation.js": "ad42b8a0d0",
   "modules/outline.js": "4923030bfc",
   "modules/proofread.js": "b0c01daa8a",
-  "modules/snippets.js": "9b01f7efc8",
-  "modules/visual-mode.js": "5f4d45f4e5",
+  "modules/snippets.js": "86b5621dce",
+  "modules/visual-mode.js": "f1174490b4",
   "modules/word-count.js": "d8d5dff0a0"
  }
 }

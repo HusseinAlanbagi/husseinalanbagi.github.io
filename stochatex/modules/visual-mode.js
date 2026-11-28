@@ -2096,7 +2096,8 @@ export default {
       setTimeout(() => { document.addEventListener('mousedown', off, true); grid.focus({ preventScroll: true }); }, 0);
     }
     function insertTable(rows, cols) {
-      const v = view(); if (!v) return;
+      // into the editor you work in (the second pane when you clicked there last and it allows editing)
+      const av = ctx.editor.activeView, v = av && !av.state.readOnly ? av : view(); if (!v) return;
       const t = TE.newTable(rows, cols); t.rows[0].cells.forEach((c, i) => { c.tex = i ? `Column ${i + 1}` : 'Variable'; });
       const { spec, body } = TE.serializeTable(t);
       const sel = v.state.selection.main, line = v.state.doc.lineAt(sel.head), blank = !line.text.trim();
@@ -2631,8 +2632,11 @@ export default {
         // chips: label, references, model check
         if (!display) { ids.replaceChildren(); return; }
         const chip = (content, title, fn, cls = '') => h('button', { class: 'vz-idchip ' + cls, title, 'aria-label': title, onMousedown: (e) => { e.preventDefault(); e.stopPropagation(); fn(e.currentTarget); } }, ...content);
-        const kids = [label ? chip([ico('tag', 13), h('span', { class: 'vz-idlab' }, label)], `Label ${label}: click to rename it (every reference follows)`, () => tools.editLabel(x, label), 'lab')
-          : chip([ico('tag', 13), '+'], 'No label yet: add one, so you can refer to it with \\eqref', () => tools.editLabel(x, undefined), 'nolab')];
+        // the equation number, as in the Visual view: click to see it in the PDF
+        const nums = (x.rows || []).map(r => r.num).filter(Boolean);
+        const kids = nums.length ? [chip([ico('hash', 13), nums.length > 1 ? `${nums[0]}–${nums[nums.length - 1]}` : String(nums[0])], `Equation ${nums.join(', ')}: show it in the PDF`, () => { v.dispatch({ selection: { anchor: x.from } }); ctx.ui.runCommand('core.showInPdf'); }, 'num')] : [];
+        kids.push(label ? chip([ico('tag', 13), h('span', { class: 'vz-idlab' }, label)], `Label ${label}: click to rename it (every reference follows)`, () => tools.editLabel(x, label), 'lab')
+          : chip([ico('tag', 13), '+'], 'No label yet: add one, so you can refer to it with \\eqref', () => tools.editLabel(x, undefined), 'nolab'));
         if (label) {
           let n = 0; for (const f of ctx.project.files().filter(f => /\.tex$/i.test(f))) { const t = f === ctx.editor.path ? v.state.doc.toString() : (ctx.project.read(f) || ''); for (const m of t.matchAll(/\\[a-zA-Z]*ref\*?\s*\{([^}]*)\}/g)) if (m[1].split(',').map(k => k.trim()).includes(label)) n++; }
           kids.push(chip([ico('link', 13), String(n)], n ? `Referred to ${n} time${n > 1 ? 's' : ''}` : 'Not referred to yet', () => {}, n ? '' : 'zero'));

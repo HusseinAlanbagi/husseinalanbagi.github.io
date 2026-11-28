@@ -29,30 +29,65 @@ const events = {
 // ---------------------------------------------------------------- state
 let project = null;        // { id, name, main, engine, files }
 let active = null;         // path of the file shown in the editor
+let compileReq = 0, lastOk = null, lastFailed = null, freshT = 0;
 let saveTimer = null, compileTimer = null, compiling = false, dirty = false, lastResult = null, sync = null;
 const problems = new Map();      // source -> [{ severity, file, line, message }]
 let quickT = 0;
 const commands = new Map();      // id -> { id, name, run, key }
 
-const persist = () => { clearTimeout(saveTimer); if (saveState !== 'unsaved') { const el = document.getElementById('saveState'); if (el) { el.className = 'save-state saving'; el.textContent = 'Saving…'; } } saveTimer = setTimeout(flush, 400); };
+const persist = () => { clearTimeout(saveTimer); if (saveState !== 'unsaved' && saveState !== 'ro') { saveState = 'saving'; drawChip(); } saveTimer = setTimeout(flush, 400); };
 const save = () => { persist(); scheduleFolderSync(); };
 // Saved / Saving / Not saved, beside the project name. "Saved" only once the browser has committed the save.
 let saveState = 'saved', saveErr = null, saveWarned = false;
 function setSaveState(st, err) {
   saveState = st; saveErr = err || null;
-  let el = document.getElementById('saveState');
-  if (!el) { el = h('button', { id: 'saveState', class: 'save-state', onClick: () => saveMenu(el) }); $('projBtn').after(el); }
-  el.className = 'save-state ' + st;
-  el.textContent = st === 'saving' ? 'Saving…' : st === 'saved' ? 'Saved' : 'Not saved';
-  el.title = st === 'unsaved' ? 'This browser did not save your latest changes: ' + (err?.message || 'storage not available') + '. Download a .zip to keep a copy.' : st === 'saved' ? 'Saved in this browser (Ctrl+S saves now). Download a .zip for a copy elsewhere.' : 'Saving in this browser…';
-  if (st === 'unsaved' && !saveWarned) { saveWarned = true; toast(h('span', {}, 'This browser could not save your changes (' + (err?.message || 'storage not available') + '). ', h('button', { class: 'small', onClick: () => exportZip() }, 'Download a .zip'), ' ', h('button', { class: 'small', onClick: () => flush() }, 'Try again')), 'err', 0); }
+  drawChip();
+  if (st === 'unsaved' && !saveWarned) { saveWarned = true; toast(h('span', {}, 'This browser could not save your changes (' + (err?.message || 'storage not available') + '). ', h('button', { class: 'small', onClick: () => exportZip() }, 'Download a .zip'), ' ', h('button', { class: 'small', onClick: () => flush() }, 'Try again'))); }
   if (st === 'saved') saveWarned = false;
 }
-function saveMenu(anchor) {
+// One chip beside Compile: saved · compiled · up to date. Amber when the PDF is older than the text, red when
+// something needs you (not saved, or the last compile failed). Click it for what you can do.
+let statusKind = '', statusText = '';
+function drawChip() {
+  let el = document.getElementById('stateChip');
+  if (!el) {
+    el = h('button', { id: 'stateChip', class: 'state-chip', 'aria-haspopup': 'menu', onClick: () => chipMenu(el) });
+    const st = $('status'); st.before(el); st.classList.add('vh');
+  }
+  const proj = project;
+  const at = lastOk && lastOk.proj === proj ? new Date(lastOk.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : null;
+  const stale = at && pdfIsStale();
+  // the saving half
+  const sv = readOnly ? ['ro', 'Read-only'] : saveState === 'unsaved' ? ['bad', 'Not saved'] : saveState === 'saving' ? ['busy', 'Saving…'] : ['ok', 'Saved'];
+  // the PDF half
+  const n = +((statusText.match(/(\d+) error/) || [])[1] || 0), errTxt = n ? `${n} error${n > 1 ? 's' : ''}` : 'Errors';
+  const pd = compiling || statusKind === 'busy' ? ['busy', statusText && !/^Compil/.test(statusText) ? statusText : 'Compiling…']
+    : lastFailed || (statusKind === 'err' && at) ? ['bad', errTxt + (at ? ` · PDF ${at}` : '')]
+    : !at ? [statusKind === 'err' ? 'bad' : statusKind === 'warn' ? 'warn' : '', statusKind === 'err' || statusKind === 'warn' ? statusText : 'Not compiled yet']
+    : stale ? ['warn', `PDF ${at} · out of date`] : ['ok', `PDF ${at}`];
+  const kind = sv[0] === 'bad' || pd[0] === 'bad' ? 'bad' : pd[0] === 'warn' ? 'warn' : sv[0] === 'busy' || pd[0] === 'busy' ? 'busy' : 'ok';
+  el.className = 'state-chip ' + kind;
+  el.replaceChildren(
+    h('span', { class: 'sc-part sc-' + sv[0] }, sv[0] === 'ok' ? h('span', { class: 'sc-tick', 'aria-hidden': 'true' }, '✓') : '', sv[1]),
+    h('span', { class: 'sc-dot', 'aria-hidden': 'true' }, '·'),
+    h('span', { class: 'sc-part sc-' + pd[0] }, pd[0] === 'busy' ? h('span', { class: 'sc-spin', 'aria-hidden': 'true' }) : '', pd[1]));
+  el.title = [readOnly ? 'Read-only: another tab is editing this project' : saveState === 'unsaved' ? 'Not saved: ' + (saveErr?.message || 'storage not available') + '. Download a .zip to keep a copy.' : saveState === 'saving' ? 'Saving in this browser…' : 'Saved in this browser (Ctrl+S saves now)',
+    lastFailed ? 'The last compile failed: the PDF shows the version from ' + (at || 'before') : stale ? 'The PDF is older than the text: compile to update it' : at ? 'The PDF is up to date (compiled ' + at + ')' : 'Not compiled yet',
+    statusText && statusKind !== 'busy' ? statusText : ''].filter(Boolean).join('\n');
+  el.setAttribute('aria-label', sv[1] + ', ' + pd[1]);
+}
+function chipMenu(anchor) {
+  const at = lastOk && lastOk.proj === project ? new Date(lastOk.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : null;
   menu(anchor, [
-    { heading: saveState === 'unsaved' ? 'Not saved: ' + (saveErr?.message || 'storage not available') : saveState === 'saved' ? 'Saved in this browser' : 'Saving…' },
-    { label: 'Save now', hint: MOD + '+S', onClick: () => flush() },
+    { heading: readOnly ? 'Read-only in this tab' : saveState === 'unsaved' ? 'Not saved: ' + (saveErr?.message || 'storage not available') : saveState === 'saved' ? 'Saved in this browser' : 'Saving…' },
+    ...(readOnly ? [] : [{ label: 'Save now', hint: MOD + '+S', onClick: () => flush() }]),
     { label: 'Download the project as a .zip', onClick: () => exportZip() },
+    { label: 'Version history…', hint: MOD + '+Alt+H', onClick: () => hist.open() },
+    { heading: lastFailed ? 'The last compile failed' + (at ? ` (PDF from ${at})` : '') : at ? (pdfIsStale() ? `PDF from ${at}: out of date` : `PDF up to date (${at})`) : 'Not compiled yet' },
+    ...(lastFailed && lastFailed.line ? [{ label: 'Go to the error', onClick: () => goto(lastFailed.file, lastFailed.line) }] : []),
+    ...(lastFailed || statusKind === 'warn' ? [{ label: 'Show problems', onClick: () => showBottom('problems') }] : []),
+    { label: 'Compile now', hint: MOD + '+Enter', onClick: () => runCompile() },
+    { label: 'Show the log', onClick: () => showBottom('log') },
   ]);
 }
 // A save never replaces newer work: it is checked against the revision this tab read (or last saved). A read-only
@@ -155,7 +190,7 @@ function setReadOnly(on, why) {
   if (readOnly) {
     bar.replaceChildren(h('span', {}, why === 'moved' ? 'Editing moved to another tab. This tab now shows the project read-only and follows its changes.' : 'This project is open for editing in another tab, so this tab is read-only. It follows the other tab’s changes and nothing here can overwrite them.'),
       h('button', { class: 'small primary', onClick: () => { tabs.post({ type: 'yield', pid: project.id }); bar.firstChild.textContent = 'Asking the other tab to hand over…'; } }, 'Edit here instead'));
-    const el = $('saveState'); if (el) { el.className = 'save-state ro'; el.textContent = 'Read-only'; el.title = 'Another tab is editing this project'; }
+    drawChip();
   } else setSaveState(saveState === 'ro' ? 'saved' : saveState);
 }
 // another tab or window saved newer work since this tab read the project: ask, and keep both in Version history
@@ -202,7 +237,7 @@ addEventListener('pagehide', () => { flush(); folderSync(); });
 const editor = createEditor($('ed'), {
   find: {
     files: () => Object.keys(project?.files || {}), read: (p) => project?.files[p]?.t ?? null, activePath: () => active,
-    onOpenFile: (p, from, to) => { if (p !== active) openFile(p); setTimeout(() => { editor.view.dispatch({ selection: { anchor: from, head: to }, scrollIntoView: true }); }, 30); },
+    onOpenFile: (p, from, to) => goto(p, null, { anchor: from, head: to }),
   },
   onChange(path, text) {
     if (!project || !path || !project.files[path]) return;
@@ -345,6 +380,7 @@ const ui = {
   addStatusItem(render) { const el = h('span', { class: 'status-item' }); $('statusItems').append(el); render(el); return () => el.remove(); },
   addCommand(cmd) { commands.set(cmd.id, cmd); clearTimeout(quickT); quickT = setTimeout(() => drawQuick(), 100); return () => { commands.delete(cmd.id); clearTimeout(quickT); quickT = setTimeout(() => drawQuick(), 100); }; },
   runCommand: (id) => commands.get(id)?.run(),
+  hasCommand: (id) => commands.has(id),
   setTheme(name) { document.documentElement.dataset.theme = name; },
 };
 
@@ -383,10 +419,15 @@ const app = {
 const modules = createModuleHost(app);
 window.texbench = window.stochatex = { app, modules, openFolder: (d) => openFolder(d), linkFolder: (d) => linkFolder(d), folder: () => folder, folderPull: (o) => folderPull(o), folderSync: () => folderSync(), createProject: (n, f) => createProject(n, f) };       // handy for debugging and for module authors
 
-function goto(file, line) {
+// jumps (errors, PDF clicks, search results, sections) go to the editor you last worked in: the split screen's
+// second pane when you clicked there last, else the main editor
+function goto(file, line, sel) {
   if (!project.files[file]) return;
+  const pane = editor.activePane;
+  if (pane && project.files[file].t != null) { if (pane.path !== file) split.showIn(file); pane.gotoLine(line || 1, sel); pane.view.focus(); return; }
   if (file !== active) openFile(file);
-  if (line) editor.gotoLine(line);
+  if (sel) setTimeout(() => editor.view.dispatch({ selection: sel, scrollIntoView: true }), 30);
+  else if (line) editor.gotoLine(line);
 }
 
 // ---------------------------------------------------------------- files
@@ -505,7 +546,6 @@ async function runCompile() {
 }
 // ---------------------------------------------------------------- is the PDF up to date?
 // Saved, compiled and up to date are three different things: the PDF pane says when the preview is older than the text
-let compileReq = 0, lastOk = null, lastFailed = null, freshT = 0;
 function pdfIsStale() {
   if (!lastOk || lastOk.proj !== project) return false;
   const now = Object.entries(project.files);
@@ -515,6 +555,7 @@ function pdfIsStale() {
 }
 function freshnessSoon() { clearTimeout(freshT); freshT = setTimeout(freshness, 300); }
 function freshness() {
+  try { drawChip(); } catch {}
   const bar = $('pdfFresh'); if (!bar) return;
   const at = lastOk && lastOk.proj === project ? new Date(lastOk.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : null;
   const stale = pdfIsStale();
@@ -531,7 +572,7 @@ function freshness() {
   bar.className = 'pdf-fresh ' + kind; bar.hidden = false;
   bar.replaceChildren(h('span', {}, msg), act ? h('button', { class: 'ghost small', onClick: act[1] }, act[0]) : '');
 }
-function setStatus(text, kind = '') { const s = $('status'); s.textContent = text; s.className = 'status ' + kind; $('compileBtn').classList.toggle('busy', kind === 'busy'); }
+function setStatus(text, kind = '') { const s = $('status'); s.textContent = text; s.className = 'status vh ' + kind; statusText = text; statusKind = kind; $('compileBtn').classList.toggle('busy', kind === 'busy'); drawChip(); }
 
 // ---------------------------------------------------------------- problems + log
 // ---------------------------------------------------------------- packages loaded twice, and clashes
@@ -1032,8 +1073,64 @@ function drawCrumbs() {
   }
   el.replaceChildren(h('button', { class: 'crumb', title: 'Files', onClick: () => showPanel('files') }, active), ...heads.slice(-2).flatMap(x => [h('span', { class: 'sep' }, '›'), h('button', { class: 'crumb', title: `Line ${x.line}`, onClick: () => goto(active, x.line) }, x.title)]));
 }
+// ---------------------------------------------------------------- the section line at the top of each pane
+// Headings of one file, numbered as in the PDF: the main file is read in order, following \input and \include, so a
+// section in sections/model.tex gets its real number. A file the main file does not reach is shown without numbers.
+const SEC_LV = { part: -1, chapter: 0, section: 1, subsection: 2, subsubsection: 3 };
+function fileHeadings(path, text) {
+  const resolve = (n) => { n = n.trim().replace(/^\.\//, ''); return project.files[n] ? n : project.files[n + '.tex'] ? n + '.tex' : null; };
+  const scan = (t) => {
+    const out = [], lines = t.split('\n');
+    for (let i = 0; i < lines.length; i++) {
+      const l = lines[i].replace(/(^|[^\\])%.*$/, '$1');
+      if (!/\\/.test(l)) continue;
+      for (const m of l.matchAll(/\\(part|chapter|section|subsection|subsubsection)(\*?)\s*(?:\[[^\]]*\])?\s*\{((?:[^{}]|\{[^{}]*\})*)\}|\\(input|include)\s*\{([^}]*)\}|\\(appendix)\b|\\(begin)\s*\{document\}/g)) {
+        if (m[1]) out.push({ kind: 'h', level: SEC_LV[m[1]], star: !!m[2], title: m[3].replace(/\\(?:label|footnote|thanks)\s*\{[^}]*\}/g, '').replace(/\\[a-zA-Z]+\*?\s*/g, '').replace(/[{}~$]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60) || '(untitled)', line: i + 1 });
+        else if (m[4]) out.push({ kind: 'in', file: resolve(m[5]) });
+        else if (m[6]) out.push({ kind: 'app' });
+      }
+    }
+    return out;
+  };
+  const text1 = (f) => f === path ? text : project.files[f]?.t;
+  // read the paper from the main file, in order
+  const all = [], seen = new Set();
+  const walk = (f, d) => { if (!f || d > 8 || seen.has(f)) return; seen.add(f); const t = text1(f); if (t == null) return; for (const x of scan(t)) { if (x.kind === 'in') walk(x.file, d + 1); else all.push({ ...x, file: f }); } };
+  const main = mainFile(); if (main && project.files[main]) walk(main, 0);
+  if (!seen.has(path)) return scan(text).filter(x => x.kind === 'h').map(x => ({ level: x.level, title: x.title, line: x.line, num: '' }));
+  const hs = all.filter(x => x.kind === 'h'), used = hs.filter(x => !x.star).map(x => x.level);
+  const top = used.length ? Math.max(0, Math.min(...used)) : 1;
+  const cnt = [0, 0, 0, 0, 0]; let app = false;
+  const out = [];
+  for (const x of all) {
+    if (x.kind === 'app') { app = true; cnt[top] = 0; continue; }
+    let num = '';
+    if (!x.star && x.level >= top) {
+      cnt[x.level]++; for (let l = x.level + 1; l < cnt.length; l++) cnt[l] = 0;
+      const parts = []; for (let l = top; l <= x.level; l++) parts.push(l === top && app ? String.fromCharCode(64 + cnt[l]) : String(cnt[l]));
+      num = parts.join('.');
+    }
+    if (x.file === path) out.push({ level: x.level, title: x.title, line: x.line, num });
+  }
+  return out;
+}
+editor.setSections({
+  headings: (path, text) => { try { return /\.(tex|ltx)$/i.test(path) && project ? fileHeadings(path, text) : []; } catch (e) { console.warn(e); return []; } },
+  menu(anchor, hs, cur, jump) {
+    const min = Math.min(...hs.map(x => x.level));
+    menu(anchor, [{ heading: 'Go to a section' }, ...hs.map((x, i) => ({
+      label: h('span', { class: 'sec-item' + (i === cur ? ' cur' : ''), style: `padding-left:${(x.level - min) * 14}px` }, x.num ? h('span', { class: 'sec-num' }, x.num) : '', x.title),
+      hint: 'line ' + x.line, onClick: () => jump(x),
+    }))]);
+  },
+});
+{ let t = 0; events.on('change', (path) => { if (path === active && !split.pane) return; clearTimeout(t); t = setTimeout(() => editor.refreshSections(), 600); }); }
+events.on('files', () => editor.refreshSections());
 // quick-access icons on the left rail (pinned commands)
-const QUICK_DEFAULT = ['quick.findall', 'quick.insert', 'equation.edit', 'equation.full', 'quick.snippets', 'dynare.export', 'irf.figure'];
+// the rail is for panels and a few things that have no other button: Σ, Snippets, Dynare and IRF live on the toolbar
+const QUICK_DEFAULT = ['quick.findall', 'quick.insert'];
+const ON_TOOLBAR = ['equation.edit', 'equation.full', 'quick.snippets', 'dynare.export', 'irf.figure'];
+if (!prefs.get('quick.v11', false)) { const q = prefs.get('quick', null); if (Array.isArray(q)) prefs.set('quick', q.filter(id => !ON_TOOLBAR.includes(id))); prefs.set('quick.v11', true); }
 const QUICK_ICON = { 'quick.findall': 'findall', 'quick.insert': 'insert', 'equation.edit': 'sigma', 'equation.full': 'panel', 'quick.snippets': 'braces', 'dynare.export': 'swap', 'dynare.import': 'swap', 'irf.figure': 'wave', 'visual.toggle': 'eye', 'packages.tidy': 'sliders', 'nav.back': 'locate' };
 const quickList = () => prefs.get('quick', QUICK_DEFAULT);
 function setQuick(list) { prefs.set('quick', list); drawQuick(); }
@@ -1069,13 +1166,14 @@ function palette() {
 // a short note in the status bar at the bottom (not over the text)
 function note(msg) { const c = $('cursorInfo'); const old = c.dataset.note; c.dataset.note = msg; c.textContent = msg; c.classList.add('note'); clearTimeout(note.t); note.t = setTimeout(() => { delete c.dataset.note; c.classList.remove('note'); const st = editor.view.state, pos = st.selection.main.head, ln = st.doc.lineAt(pos); c.textContent = `Ln ${ln.number}, Col ${pos - ln.from + 1}`; }, 4000); }
 function showInPdf() {
-  if (!sync || !active) return note('Compile to see this part in the PDF.');
+  const pane = editor.activePane, file = pane ? pane.path : active;
+  if (!sync || !file) return note('Compile to see this part in the PDF.');
   // the nearest line that is in the PDF: blank lines, comments, lines inside equations or added since the compile have none
-  const at = editor.getCursor().line;
+  const at = pane ? pane.view.state.doc.lineAt(pane.view.state.selection.main.head).number : editor.getCursor().line;
   let hit = null;
-  for (let d = 0; d <= 40 && !hit; d++) hit = forward(sync, active, at - d) || (d ? forward(sync, active, at + d) : null);
+  for (let d = 0; d <= 40 && !hit; d++) hit = forward(sync, file, at - d) || (d ? forward(sync, file, at + d) : null);
   if (!hit) {
-    if (tagOf(sync, active) == null && active !== mainFile()) return note(`This file is not in the PDF: ${mainFile()} does not \\input it.`);
+    if (tagOf(sync, file) == null && file !== mainFile()) return note(`This file is not in the PDF: ${mainFile()} does not \\input it.`);
     return note('Compile to see this part in the PDF.');
   }
   if (pdfMode === 'tab') return pdfCh.postMessage({ type: 'show', page: hit.page, rect: { x: hit.x, y: hit.y, w: hit.w, h: hit.h } });
@@ -1227,6 +1325,7 @@ const split = (() => {
       grip.addEventListener('pointermove', mv); grip.addEventListener('pointerup', up);
     });
     pane = editor.createPane(body, {
+      onCursor: (p) => events.emit('pane-cursor', p),
       onChange(path, text) {
         if (readOnly || !project.files[path]) return;
         project.files[path] = { t: text }; editor.forget(path); save(); events.emit('change', path, text); scheduleCompile(); freshnessSoon();
@@ -1252,6 +1351,7 @@ const split = (() => {
     toggle: () => pane ? close() : open({}),
     restore() { if (pane) close(); const st = prefs.get(key(), null); if (st && st.on) open(st); },
     fileChanged: (path, text) => pane && pane.fileChanged(path, text),
+    showIn: (path) => { if (pane) show(path); },
     get pane() { return pane; },
   };
 })();
@@ -1264,11 +1364,12 @@ ui.addCommand({ id: 'project.history', name: 'Version history: compare and resto
 ui.addCommand({ id: 'project.saveVersion', name: 'Save a version (a named snapshot)…', run: () => readOnly ? toast('This tab is read-only.', 'err') : hist.name() });
 ui.addCommand({ id: 'quick.search', name: 'Search or run (files, sections, labels, citations, commands)', key: 'Mod+K', run: () => quickSearch() });
 function insertMenu() {
-  const ins = (t, back = 0) => { const v = editor.view, r = v.state.selection.main; v.dispatch({ changes: { from: r.from, to: r.to, insert: t }, selection: { anchor: r.from + t.length - back } }); v.focus(); };
+  const ins = (t, back = 0) => { const av = editor.activeView, v = av && !av.state.readOnly ? av : editor.view, r = v.state.selection.main; v.dispatch({ changes: { from: r.from, to: r.to, insert: t }, selection: { anchor: r.from + t.length - back } }); v.focus(); };
   const anchor = document.querySelector('[aria-label^="Insert: figure"]') || $('omniBtn');
   menu(anchor, [
     { label: 'Figure', onClick: () => ins('\\begin{figure}[htbp]\n  \\centering\n  \\includegraphics[width=0.8\\textwidth]{}\n  \\caption{}\n  \\label{fig:}\n\\end{figure}\n', 43) },
-    { label: 'Table', onClick: () => ins('\\begin{table}[htbp]\n  \\centering\n  \\caption{}\n  \\label{tab:}\n  \\begin{tabular}{lcc}\n    \\toprule\n     &  &  \\\\\n    \\midrule\n     &  &  \\\\\n    \\bottomrule\n  \\end{tabular}\n\\end{table}\n', 150) },
+    // the same size picker as the toolbar's Table button (rows × columns, then fill it in); plain LaTeX if it is off
+    { label: 'Table…', hint: 'pick a size', onClick: () => { if (commands.has('table.insert')) return commands.get('table.insert').run(); ins('\\begin{table}[htbp]\n  \\centering\n  \\caption{}\n  \\label{tab:}\n  \\begin{tabular}{lcc}\n    \\toprule\n     &  &  \\\\\n    \\midrule\n     &  &  \\\\\n    \\bottomrule\n  \\end{tabular}\n\\end{table}\n', 150); } },
     { label: 'Citation…', hint: 'from your .bib', onClick: () => quickSearch('citation ') },
     { label: 'Cross-reference…', hint: 'to a label', onClick: () => quickSearch('label ') },
     { label: 'Footnote', onClick: () => ins('\\footnote{}', 1) },

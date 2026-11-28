@@ -1,6 +1,6 @@
 // The source editor (CodeMirror 6).
 import { EditorState, Compartment, EditorSelection, StateEffect, StateField, Prec, RangeSetBuilder, Annotation, Transaction, Facet } from '@codemirror/state';
-import { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection, dropCursor, highlightSpecialChars, rectangularSelection, Decoration, ViewPlugin, WidgetType, hoverTooltip, showTooltip } from '@codemirror/view';
+import { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection, dropCursor, highlightSpecialChars, rectangularSelection, Decoration, ViewPlugin, WidgetType, hoverTooltip, showTooltip, showPanel } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab, toggleComment, undo } from '@codemirror/commands';
 import { StreamLanguage, syntaxHighlighting, HighlightStyle, bracketMatching, indentOnInput, foldGutter, foldKeymap, indentUnit } from '@codemirror/language';
 import { autocompletion, completionKeymap, closeBrackets, closeBracketsKeymap, snippet, snippetCompletion, startCompletion, acceptCompletion } from '@codemirror/autocomplete';
@@ -35,6 +35,12 @@ const baseTheme = EditorView.theme({
   '.cm-tooltip': { backgroundColor: 'var(--panel)', color: 'var(--ink)', border: '1px solid var(--line)', borderRadius: '6px', boxShadow: '0 6px 24px rgba(0,0,0,.18)' },
   '.cm-tooltip-autocomplete ul li[aria-selected]': { backgroundColor: 'var(--accent)', color: '#fff' },
   '.cm-panels': { backgroundColor: 'var(--panel)', color: 'var(--ink)', borderColor: 'var(--line)' },
+  '.cm-secline': { display: 'flex', alignItems: 'center', height: '22px', padding: '0 8px', fontFamily: 'var(--ui)', fontSize: '11.5px', backgroundColor: 'var(--paper)', borderBottom: '1px solid var(--line)' },
+  '.cm-secbtn': { display: 'inline-flex', alignItems: 'center', gap: '5px', maxWidth: '100%', border: '0', background: 'none', padding: '1px 6px', borderRadius: '5px', color: 'var(--muted)', font: 'inherit', cursor: 'pointer', whiteSpace: 'nowrap', overflow: 'hidden' },
+  '.cm-secbtn:hover': { backgroundColor: 'var(--accent-soft)', color: 'var(--ink)' },
+  '.cm-sec-cur': { color: 'var(--ink)', fontWeight: '600', overflow: 'hidden', textOverflow: 'ellipsis' },
+  '.cm-sec-par': { overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '45%' }, '.cm-sec-sep, .cm-sec-caret': { opacity: '.6' }, '.cm-sec-caret': { fontSize: '9px' },
+  '.cm-sec-none': { fontStyle: 'italic' },
   '.cm-textfield, .cm-button': { backgroundColor: 'var(--paper)', color: 'var(--ink)', border: '1px solid var(--line)', backgroundImage: 'none', borderRadius: '4px' },
   '.cm-flash': { backgroundColor: 'var(--flash)' },
 });
@@ -51,6 +57,7 @@ export function createEditor(parent, { onChange, onCursor, find }) {
   // shares its text: every change is copied across (syncAnn marks the copies so they are not copied back).
   const owners = new Map();            // module extension -> the module that added it
   const panes = new Set();
+  let activePane = null;               // the pane last clicked (null: the main editor)
   const syncAnn = Annotation.define();
   const lockComp = new Compartment();
   const lockExt = (pane) => pane.locked ? [EditorState.readOnly.of(true), EditorState.transactionFilter.of(tr => tr.docChanged && !tr.annotation(syncAnn) ? [] : tr)] : [];
@@ -77,7 +84,58 @@ export function createEditor(parent, { onChange, onCursor, find }) {
     update(v, tr) { v = v.map(tr.changes); for (const e of tr.effects) if (e.is(flashEffect)) v = e.value == null ? Decoration.none : Decoration.set([Decoration.line({ class: 'cm-flash' }).range(e.value)]); return v; },
     provide: f => EditorView.decorations.from(f),
   });
+  // the section you are reading, in a thin line at the top of each editor ("3.2 Firms"); click it for every section
+  let secSrc = null, secVer = 0;
+  const secPanel = (path) => showPanel.of((v) => {
+    const dom = document.createElement('div'); dom.className = 'cm-secline';
+    const btn = document.createElement('button'); btn.type = 'button'; btn.className = 'cm-secbtn'; dom.append(btn);
+    let heads = null, hv = -1, timer = 0, shown = '';
+    const load = () => { if (!heads || hv !== secVer) { heads = secSrc ? secSrc.headings(path, v.state.doc.toString()) : []; hv = secVer; } return heads; };
+    const topLine = () => {
+      const r = v.scrollDOM.getBoundingClientRect(), c = v.contentDOM.getBoundingClientRect();
+      const pos = v.posAtCoords({ x: c.left + 8, y: Math.max(r.top, c.top) + 24 }, false);
+      return v.state.doc.lineAt(pos == null ? 0 : pos).number;
+    };
+    const draw = () => {
+      timer = 0; if (!v.dom.isConnected) return;
+      const hs = load();
+      if (!hs.length) { dom.style.display = 'none'; return; }
+      dom.style.display = '';
+      const ln = topLine();
+      let cur = -1; for (let i = 0; i < hs.length && hs[i].line <= ln + 1; i++) cur = i;
+      const h0 = hs[cur];
+      let par = null; if (h0) for (let i = cur - 1; i >= 0; i--) if (hs[i].level < h0.level) { par = hs[i]; break; }
+      const key = cur + '|' + (h0 ? h0.num + h0.title : '') + '|' + (par ? par.num + par.title : '');
+      if (key === shown) return; shown = key;
+      btn.replaceChildren();
+      const add = (cls, t) => { const sp = document.createElement('span'); sp.className = cls; sp.textContent = t; btn.append(sp); };
+      if (!h0) add('cm-sec-none', 'Before the first section');
+      else { if (par) { add('cm-sec-par', (par.num ? par.num + ' ' : '') + par.title); add('cm-sec-sep', '›'); } add('cm-sec-cur', (h0.num ? h0.num + ' ' : '') + h0.title); }
+      add('cm-sec-caret', '▾');
+      btn.title = 'The section at the top of this pane: click to go to another section';
+      btn.dataset.cur = String(cur);
+    };
+    const soon = (ms = 60) => { if (!timer) timer = setTimeout(draw, ms); };
+    const onScroll = () => soon(40);
+    v.scrollDOM.addEventListener('scroll', onScroll, { passive: true });
+    btn.addEventListener('mousedown', (e) => e.preventDefault());
+    btn.addEventListener('click', () => {
+      const hs = load(); if (!secSrc || !hs.length) return;
+      secSrc.menu(btn, hs, +btn.dataset.cur, (h) => {
+        const d = v.state.doc, line = d.line(Math.max(1, Math.min(h.line, d.lines)));
+        v.dispatch({ selection: { anchor: line.from }, effects: EditorView.scrollIntoView(line.from, { y: 'start', yMargin: 6 }) });
+        v.focus(); shown = ''; soon(80);
+      });
+    });
+    soon(0);
+    return {
+      dom, top: true,
+      update(u) { if (u.docChanged) { heads = null; soon(300); } else if (u.viewportChanged || u.geometryChanged || hv !== secVer) soon(); },
+      destroy() { clearTimeout(timer); v.scrollDOM.removeEventListener('scroll', onScroll); },
+    };
+  });
   const base = (path, pane = null) => [
+    secPanel(path),
     lineNumbers(), highlightActiveLineGutter(), highlightSpecialChars(), history(), drawSelection(), dropCursor(),
     EditorState.allowMultipleSelections.of(true), indentOnInput(), bracketMatching(), closeBrackets(), rectangularSelection(),
     highlightActiveLine(), highlightSelectionMatches(), fb.extension, lintGutter(), flashField,
@@ -95,8 +153,20 @@ export function createEditor(parent, { onChange, onCursor, find }) {
   ];
   view = new EditorView({ parent, state: EditorState.create({ doc: '', extensions: base('x.tex') }),
     dispatchTransactions: (trs, v) => { v.update(trs); if (!suppress) for (const p of panes) if (p.path === current) copyTo(p.view, trs); } });
+  view.contentDOM.addEventListener('focus', () => setActive(null));
+  view.dom.addEventListener('pointerdown', () => setActive(null), true);
   new ResizeObserver(() => view.requestMeasure()).observe(parent);
 
+  // the editor the user works in: Ctrl+J, PDF clicks, Find in project and the equation panel follow it
+  const activeCbs = new Set();
+  function setActive(p) {
+    if (activePane === p) return; activePane = p;
+    // marked on the editor's container (CodeMirror owns the classes of its own root)
+    view.dom.parentElement?.classList.toggle('cm-active-pane', !p && panes.size > 0);
+    for (const q of panes) q.view.dom.parentElement?.classList.toggle('cm-active-pane', q === p);
+    for (const f of activeCbs) try { f(p); } catch {}
+  }
+  function refreshSecs() { for (const v of [view, ...[...panes].map(p => p.view)]) try { v.dispatch({}); } catch {} }
   function refreshPanes() { for (const p of panes) try { p.view.dispatch({ effects: moduleComp.reconfigure(paneExts(p)) }); } catch {} }
   const api = {
     view, cm,
@@ -142,10 +212,11 @@ export function createEditor(parent, { onChange, onCursor, find }) {
     },
     // a second pane (split screen). onChange(path, text) is called for edits in a file the main editor does not show
     // (the main editor's own edits and a shared file go through the usual path).
-    createPane(parentEl, { onChange: paneChange, onFocus } = {}) {
+    createPane(parentEl, { onChange: paneChange, onFocus, onCursor: paneCursor } = {}) {
       const pane = {
         path: null, code: false, view: null,
         onUpdate(u) {
+          if (u.selectionSet && paneCursor) paneCursor(pane);
           if (!u.docChanged || u.transactions.every(tr => tr.annotation(syncAnn))) return;
           if (pane.path === current) return;            // shared with the main editor: it saves
           paneChange && paneChange(pane.path, u.state.doc.toString());
@@ -164,16 +235,29 @@ export function createEditor(parent, { onChange, onCursor, find }) {
         // locked (the default): read only. Changes made in the main editor still come in (they carry syncAnn).
         locked: true,
         setLocked(on) { pane.locked = !!on; pane.view.dispatch({ effects: lockComp.reconfigure(lockExt(pane)) }); pane.view.dom.classList.toggle('cm-ro', pane.locked); },
-        destroy() { panes.delete(pane); pane.view.destroy(); },
+        destroy() { panes.delete(pane); if (activePane === pane) setActive(null); if (!panes.size) view.dom.parentElement?.classList.remove('cm-active-pane'); pane.view.destroy(); },
+        gotoLine(n, sel) {
+          const d = pane.view.state.doc, ln = d.line(Math.max(1, Math.min(n, d.lines)));
+          pane.view.dispatch({ selection: sel || { anchor: ln.from }, scrollIntoView: true });
+        },
       };
       pane.view = new EditorView({ parent: parentEl, state: EditorState.create({ doc: '', extensions: base('x.tex', pane) }),
         dispatchTransactions: (trs, v) => { v.update(trs); if (pane.path === current) copyTo(view, trs); } });
-      pane.view.contentDOM.addEventListener('focus', () => onFocus && onFocus(pane));
+      pane.view.contentDOM.addEventListener('focus', () => { setActive(pane); onFocus && onFocus(pane); });
+      pane.view.dom.addEventListener('pointerdown', () => setActive(pane), true);
       new ResizeObserver(() => pane.view.requestMeasure()).observe(parentEl);
       panes.add(pane);
+      view.dom.parentElement?.classList.toggle('cm-active-pane', !activePane);
       return pane;
     },
+    // where the section line gets its headings ({ headings(path, text), menu(anchor, heads, cur, jump) }); refresh after other files change
+    setSections(src) { secSrc = src; secVer++; refreshSecs(); },
+    refreshSections() { secVer++; refreshSecs(); },
     get panes() { return [...panes]; },
+    get activePane() { return activePane && panes.has(activePane) ? activePane : null; },
+    get activeView() { return this.activePane ? this.activePane.view : view; },
+    get activePath() { return this.activePane ? this.activePane.path : current; },
+    onActive(f) { activeCbs.add(f); return () => activeCbs.delete(f); },
     addKeymap(bindings) { return api.addExtension(Prec.high(keymap.of(bindings))); },
     setReadOnly(on) { ro = !!on; view.dispatch({ effects: roComp.reconfigure(roExt()) }); view.dom.classList.toggle('cm-ro', ro); for (const p of panes) p.view.dispatch({ effects: roComp.reconfigure(roExt()) }); },
     get readOnly() { return ro; },

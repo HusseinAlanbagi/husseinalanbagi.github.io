@@ -47,14 +47,16 @@ export default {
       const label = name.toLowerCase().replace(/\(.*?\)/g, '').trim().replace(/[^a-z0-9]+/g, '-');
       ctx.editor.insert(`\\begin{equation}\\label{eq:${label}}\n  ${eq}\n\\end{equation}\n`);
     };
-    const general = (tpl) => { // CodeMirror snippet syntax: backslashes are literal, ${n:x} are fields
+    const general = (tpl, name) => { // CodeMirror snippet syntax: backslashes are literal, ${n:x} are fields
+      // one table workflow: the size picker (as on the toolbar's Table button) when the Visual view's tables are on
+      if (/^Table/.test(name || '') && ctx.ui.runCommand && ctx.ui.hasCommand?.('table.insert')) return ctx.ui.runCommand('table.insert');
       ctx.editor.insertSnippet(tpl.replace(/\\\\\\\\/g, '\\\\'));
     };
     const off = ctx.ui.addToolbarButton({ label: 'Snippets', icon: 'braces', title: 'Insert a ready-made block', onClick: () => ctx.ui.menu(off.el, [
       { heading: 'DSGE equations' }, ...DSGE.map(([name, eq]) => ({ label: name, onClick: () => insertEq(name, eq) })),
-      '-', { heading: 'General' }, ...GENERAL.map(([name, tpl, hint]) => ({ label: name, title: hint || '', onClick: () => general(tpl) })),
+      '-', { heading: 'General' }, ...GENERAL.map(([name, tpl, hint]) => ({ label: name, title: hint || '', onClick: () => general(tpl, name) })),
     ]) });
     for (const [name, eq] of DSGE) ctx.ui.addCommand({ id: 'snippet.dsge.' + name, name: 'Insert equation: ' + name, run: () => insertEq(name, eq) });
-    for (const [name, tpl] of GENERAL) ctx.ui.addCommand({ id: 'snippet.' + name, name: 'Insert: ' + name, run: () => general(tpl) });
+    for (const [name, tpl] of GENERAL) ctx.ui.addCommand({ id: 'snippet.' + name, name: 'Insert: ' + name, run: () => general(tpl, name) });
   },
 };
