@@ -330,7 +330,17 @@ function strList(v) {
 
 // ====================== datasets ======================
 let datasets = [], figures = [], cur = -1, nextId = 1, ctab = 'content', textwidthPt = recall('irf-textwidth', 468);
-const PALETTE = ['#1f4e9e', '#c0392b', '#2e8b57', '#d68910', '#7d3c98', '#17a2b8', '#555555', '#e377c2'];
+// colour schemes (round 12); the last one chosen is the default for new lines and figures
+const PALETTES = {
+  classic: ['#1f4e9e', '#c0392b', '#2e8b57', '#d68910', '#7d3c98', '#17a2b8', '#555555', '#e377c2'],
+  okabe: ['#0072B2', '#D55E00', '#009E73', '#E69F00', '#CC79A7', '#56B4E9', '#000000', '#F0E442'],
+  journal: ['#1f4e9e', '#b22222', '#000000', '#6b6b6b', '#1f4e9e', '#b22222', '#000000', '#6b6b6b'],
+  tableau: ['#4e79a7', '#f28e2b', '#e15759', '#76b7b2', '#59a14f', '#edc948', '#b07aa1', '#ff9da7'],
+  gray: ['#000000', '#555555', '#888888', '#aaaaaa', '#000000', '#555555', '#888888', '#aaaaaa'],
+};
+let palName = (() => { try { return JSON.parse(localStorage.getItem('irf-palette')) || 'classic'; } catch (e) { return 'classic'; } })();
+if (!PALETTES[palName]) palName = 'classic';
+const PALETTE = PALETTES[palName].slice();
 const DASHES = { solid: '', dashed: '6 3', dotted: '1.5 2.5', dashdotted: '6 2.5 1.5 2.5', 'densely dashed': '3.5 2' };
 
 function splitNames(keys, shocks) {
@@ -817,7 +827,7 @@ function renderControls() {
     </div>`) + sec('Preview page', `<div class="grid2"><span>Text width</span><select id="gTextwidth">${[[345, '345pt (article 10pt)'], [390, '390pt (article 12pt)'], [418, '418pt (A4, 2.5cm)'], [455, '455pt (A4, 1in)'], [468, '468pt (letter, 1in)'], [360, '360pt (Beamer)']].map(([v, l]) => opt(v, l, textwidthPt)).join('')}</select></div>`, 'Only changes the preview size. The LaTeX code always fits your document width.');
   // ---- Style tab ----
   const styleTab = sec('Lines & axes', `<div class="grid2">
-      <span>Colours</span><div class="row nowrap"><button id="palColor">Colour</button><button id="palGray">Grayscale</button></div>
+      <span>Colours</span><div class="row nowrap"><select id="palPick" title="Colour scheme for the lines of this figure; new figures start with the scheme chosen last"><option value="classic">Classic</option><option value="okabe">Colour-blind safe</option><option value="journal">Journal (blue, red, black)</option><option value="tableau">Bright</option><option value="gray">Grayscale</option></select><button id="palColor" title="Apply the scheme to every line">Apply</button><button id="palGray">Grayscale</button></div>
       <span>Line width</span><select data-k="lineWidth">${[0.6, 0.8, 1, 1.2, 1.5, 2].map(x => opt(x, x + 'pt', f.lineWidth)).join('')}</select>
       <span>Zero line</span><label><input type="checkbox" data-k="zero" ${f.zero ? 'checked' : ''}> show</label>
       <span>Grid</span><select data-k="grid">${opt('none', 'none', f.grid)}${opt('major', 'horizontal', f.grid)}${opt('both', 'both', f.grid)}</select>
@@ -889,7 +899,11 @@ function renderControls() {
   C.querySelectorAll('[data-dn]').forEach(b => b.onclick = () => { const i = +b.dataset.dn; [f.vars[i + 1], f.vars[i]] = [f.vars[i], f.vars[i + 1]]; renderControls(); render(); });
   $('vAll').onclick = () => { f.vars = figVarsUnion(f); renderControls(); renderFigList(); render(); };
   $('vNone').onclick = () => { f.vars = []; renderControls(); renderFigList(); render(); };
-  $('palColor').onclick = () => { f.traces.forEach((t, k) => t.color = PALETTE[k % PALETTE.length]); renderControls(); render(); };
+  $('palPick').value = palName;
+  const usePal = (name) => { palName = name; PALETTE.splice(0, PALETTE.length, ...PALETTES[name]); try { localStorage.setItem('irf-palette', JSON.stringify(name)); } catch (e) {}
+    f.traces.forEach((t, k) => { t.color = PALETTE[k % PALETTE.length]; if (name === 'gray' || name === 'journal') t.dash = ['solid', 'dashed', 'dotted', 'dashdotted'][Math.floor(k / (name === 'journal' ? 4 : 1)) % 4]; }); renderControls(); render(); };
+  $('palPick').onchange = (e) => usePal(e.target.value);
+  $('palColor').onclick = () => usePal($('palPick').value);
   $('palGray').onclick = () => { const g = ['#000000', '#555555', '#888888', '#aaaaaa']; f.traces.forEach((t, k) => { t.color = g[k % g.length]; t.dash = ['solid', 'dashed', 'dotted', 'dashdotted'][k % 4]; }); renderControls(); render(); };
   const STYLE_KEYS = Object.keys(STYLE_DEFAULTS).filter(k => !['caption', 'figLabel'].includes(k));
   $('saveStyle').onclick = () => { STYLE_KEYS.forEach(k => styleDefaults[k] = f[k]); store('irf-style', Object.fromEntries(STYLE_KEYS.map(k => [k, f[k]]))); flash('texStatus', 'Saved as default style ✓'); };
@@ -1020,7 +1034,10 @@ if (new URLSearchParams(location.search).has('embed') && window.parent !== windo
   window.addEventListener('message', (e) => {
     if (e.origin !== location.origin || !e.data || e.data.target !== 'irf-plotter') return;
     if (e.data.type === 'files') handleFiles(e.data.files.map(f => new File([f.bytes], f.name)));
-    if (e.data.type === 'theme' && e.data.theme && typeof setTheme === 'function') setTheme(e.data.theme);
+    if (e.data.type === 'theme' && e.data.theme && typeof setTheme === 'function') {
+      document.documentElement.dataset.theme = e.data.theme; try { $('themeBtn').textContent = e.data.theme === 'dark' ? '☀️ Light' : '🌙 Dark'; } catch (er) {}   // (not stored: the editor decides)
+      for (const [k, val] of Object.entries(e.data.vars || {})) if (val) document.documentElement.style.setProperty(k, val);
+    }
   });
   send('ready');
 }

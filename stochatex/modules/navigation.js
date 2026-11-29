@@ -76,10 +76,14 @@ export default {
         Object.assign(back.style, { top: r.top + 8 + 'px', right: Math.max(8, innerWidth - r.right + 18) + 'px', maxWidth: Math.max(140, r.width - 40) + 'px' });
         back.hidden = !P.target;
       }
+      let tickSig = '';
       function drawTicks() {
         if (!P.el) return;
         place(); if (tickBox.hidden) return;
         const r = P.el.getBoundingClientRect(), list = ticks() || [];
+        // rebuild only when the marks actually moved (round 12: no work on every scroll step)
+        const sig = Math.round(r.height) + '|' + list.map(t => t.level + ':' + Math.round(t.frac * 1000) + ':' + t.text).join('|');
+        if (sig === tickSig) return; tickSig = sig;
         tickBox.replaceChildren(...list.map(t => { const d = h('div', { class: 'nv-tick l' + t.level, title: t.text }); d.style.top = Math.min(r.height - 3, Math.max(0, t.frac * r.height)) + 'px'; d.onclick = () => { P.setWork(); t.go(); }; return d; }));
       }
       function showTip() {
@@ -111,8 +115,11 @@ export default {
         return true;
       };
       back.onclick = () => P.goBack();
+      let tipRaf = 0;
       const onScroll = () => {
-        lastPane = P; showTip();
+        lastScroll = performance.now();
+        // the scroll label is updated about 8 times a second, not on every frame (reading the place costs a layout)
+        lastPane = P; if (!tipRaf) tipRaf = setTimeout(() => { tipRaf = 0; requestAnimationFrame(showTip); }, 120);
         clearTimeout(P.idle); clearTimeout(P.rest);
         P.idle = setTimeout(() => {
           if (P.jumping) return;
@@ -141,17 +148,23 @@ export default {
       panes.push(P);
       return P;
     }
-    let raf = 0;
-    const later = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(() => panes.forEach(p => p.refresh())); };
+    let raf = 0, lateT = 0, lastScroll = 0;
+    // while scrolling, the marks wait until the scrolling stops (they depend on heights, not on the scroll position)
+    const later = () => {
+      cancelAnimationFrame(raf); clearTimeout(lateT);
+      const run = () => { if (performance.now() - lastScroll < 180) { lateT = setTimeout(run, 200); return; } raf = requestAnimationFrame(() => panes.forEach(p => p.refresh())); };
+      run();
+    };
     const ro = new ResizeObserver(later);
 
     // ---- the source editor
     const view = () => ctx.editor.view;
-    let heads = [], headsFor = '';
+    let heads = [], headsFor = '', headsDoc = null, headsPath = null, headsMain = null;
     const curHeads = () => {
-      const t = ctx.editor.getText(), path = ctx.editor.path, main = ctx.project.mainFile;
-      const key = path + ':' + t.length + ':' + (t.match(/\\(sub)*section/g) || []).length;
-      if (key !== headsFor) { headsFor = key; heads = /\.tex$/i.test(path || '') ? headings(t, !main || path === main) : []; }
+      const d = ctx.editor.view?.state.doc, path = ctx.editor.path, main = ctx.project.mainFile;
+      if (d && d === headsDoc && path === headsPath && main === headsMain) return heads;   // same text: nothing to read again
+      headsDoc = d; headsPath = path; headsMain = main;
+      heads = /\.tex$/i.test(path || '') ? headings(ctx.editor.getText(), !main || path === main) : [];
       return heads;
     };
     const pageOfLine = (file, line) => {

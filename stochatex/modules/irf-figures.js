@@ -21,7 +21,9 @@ export default {
       const onMsg = (e) => {
         if (e.origin !== location.origin || e.source !== frame.contentWindow || e.data?.source !== 'irf-plotter') return;
         if (e.data.type === 'ready') {
-          post({ type: 'theme', theme: document.documentElement.dataset.theme });
+          // the plotter takes the editor's own colours (theme and brightness), not only light or dark (round 12)
+          const cs = getComputedStyle(document.documentElement), v = (k) => cs.getPropertyValue(k).trim();
+          post({ type: 'theme', theme: document.documentElement.dataset.theme, vars: { '--bg': v('--bg'), '--card': v('--paper'), '--panel': v('--panel'), '--field': v('--paper'), '--ink': v('--ink'), '--muted': v('--muted'), '--line': v('--line'), '--accent': v('--accent') } });
           // data files already in the project are loaded straight away
           if (data.length) post({ type: 'files', files: data.map(p => { const c = ctx.project.read(p); return { name: p.split('/').pop(), bytes: typeof c === 'string' ? new TextEncoder().encode(c) : c }; }) });
         } else if (e.data.type === 'cancel') m.close();

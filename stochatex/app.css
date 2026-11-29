@@ -332,3 +332,21 @@ body.eq-side.side-off.pdf-off #work { grid-template-columns: var(--rail-w) 0 0 m
 .sec-item { display: inline-flex; gap: 6px; } .sec-item.cur { font-weight: 600; color: var(--accent); }
 .sec-num { color: var(--muted); font-variant-numeric: tabular-nums; }
 #edrow > #ed.cm-active-pane .cm-secline, #edrow .ed2-body.cm-active-pane .cm-secline { box-shadow: inset 0 2px 0 var(--accent); }
+/* round 12: settings in tabs */
+.set-wrap { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 18px; min-height: 52vh; }
+.set-tabs { display: flex; flex-direction: column; gap: 2px; border-right: 1px solid var(--line); padding-right: 10px; }
+.set-tab { text-align: left; border: 0; background: transparent; padding: 7px 10px; border-radius: 7px; color: var(--ink); font: inherit; cursor: pointer; }
+.set-tab:hover { background: var(--panel-2, var(--accent-soft)); } .set-tab.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.set-body { min-width: 0; } .set-body .feat-cat:first-child h3 { margin-top: 0; } .set-row p.small { margin: 2px 0 8px; }
+.set-body textarea, .set-body input[type=text] { width: 100%; box-sizing: border-box; font: 12.5px var(--mono, monospace); }
+@media (max-width: 640px) { .set-wrap { grid-template-columns: 1fr; } .set-tabs { flex-direction: row; flex-wrap: wrap; border-right: 0; border-bottom: 1px solid var(--line); padding: 0 0 8px; } }
+/* round 12: focus mode, only the paper */
+body.focus-mode #rail, body.focus-mode #side, body.focus-mode #split1, body.focus-mode #toolbar, body.focus-mode #bottom, body.focus-mode #top, body.focus-mode #dock { display: none !important; }
+body.focus-mode #work { grid-template-columns: 0 0 0 minmax(260px, 1fr) 5px var(--pdf-w) !important; }
+body.focus-mode.pdf-off #work { grid-template-columns: 0 0 0 minmax(260px, 1fr) 0 0 !important; }
+#focusExit { position: fixed; top: 8px; right: 12px; z-index: 500; font: 12px var(--ui, sans-serif); padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel); color: var(--muted); opacity: .35; transition: opacity .15s; cursor: pointer; }
+#focusExit:hover, #focusExit:focus-visible { opacity: 1; color: var(--accent); }
+/* round 12: keyboard shortcut sheet */
+.ks-search { flex: 1; min-width: 200px; } .ks-body { columns: 2 320px; column-gap: 24px; margin-top: 10px; max-height: 62vh; overflow: auto; }
+.ks-group { break-inside: avoid; margin-bottom: 12px; } .ks-group h3 { font-size: 13px; margin: 6px 0 4px; }
+table.ks { width: 100%; border-collapse: collapse; } table.ks td { padding: 3px 4px; border-bottom: 1px solid var(--line); vertical-align: top; font-size: 12.5px; } table.ks td:first-child { width: 42%; } table.ks kbd { font: 11.5px var(--mono, monospace); white-space: nowrap; }

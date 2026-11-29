@@ -155,6 +155,41 @@
     }
     return out;
   }
+  // ---- typing shortcuts (round 12): MathLive turns about 260 typed letter groups into symbols (or → \lor, in → \in,
+  // dt → a differential …). Economists type such letters as variable names, so by default only Greek letters,
+  // functions written as in LaTeX, infty/forall/exists and the arrows convert. Setting tb:mathShortcuts:
+  // 'greek' (default) | 'all' | 'off'; tb:mathShortcutsOff = [names switched off]; tb:mathShortcutsAdd = { name: latex }.
+  const KEEP_SC = new Set(('alpha beta gamma Gamma delta Delta epsilon varepsilon zeta eta theta Theta vartheta iota kappa lambda Lambda mu nu xi Xi '
+    + 'pi Pi rho sigma Sigma tau upsilon phi Phi varphi chi psi Psi omega Omega '
+    + 'sin cos tan cot sec csc sinh cosh tanh coth arcsin arccos arctan log ln exp max min lim liminf limsup argmin argmax sum prod int sqrt frac '
+    + 'infty forall exists nabla aleph rarr rArr larr lArr harr hArr uarr darr').split(' '));
+  const readLS = (k, d) => { try { const v = localStorage.getItem('tb:' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } };
+  function shortcutsFor(defaults) {
+    const mode = readLS('mathShortcuts', 'greek');
+    const sc = {};
+    if (mode !== 'off') for (const [k, v] of Object.entries(defaults || {})) {
+      if (k === '*') continue;
+      if (mode === 'all' || !/^[A-Za-z]+$/.test(k) || KEEP_SC.has(k)) sc[k] = v;   // symbol shortcuts (<=, ->, !=) stay
+    }
+    for (const k of readLS('mathShortcutsOff', [])) delete sc[k];
+    Object.assign(sc, readLS('mathShortcutsAdd', {}));
+    sc['**'] = '\\cdot';
+    return sc;
+  }
+  let defaultShortcuts = null;
+  // the shortcuts that are on, as [typed, LaTeX] pairs (for the shortcut sheet)
+  const ARROWS = { rarr: '\\rightarrow', rArr: '\\Rightarrow', larr: '\\leftarrow', lArr: '\\Leftarrow', harr: '\\leftrightarrow', hArr: '\\Leftrightarrow', uarr: '\\uparrow', darr: '\\downarrow' };
+  function activeShortcuts() {
+    // before any equation field has been opened, MathLive's own list is not known yet: the kept names stand for it
+    const d = defaultShortcuts || Object.fromEntries([...KEEP_SC].map(k => [k, ARROWS[k] || '\\' + k]));
+    return Object.entries(shortcutsFor(d)).map(([k, v]) => [k, typeof v === 'string' ? v : v.value]).sort((a, b) => a[0].localeCompare(b[0])); }
+  // empty scripts left by deleting their last character (x_{} x^{}), and a script whose letter was deleted
+  // (= _{t}) put on an empty box ({}_{t}) so the paper still means the same
+  function dropEmptyScripts(t) {
+    let o = t, prev;
+    do { prev = o; o = o.replace(/(_|\^)\{\s*(?:\{\s*\}|\\placeholder(?:\[[^\]]*\])?\{\})?\s*\}/g, ''); } while (o !== prev);
+    return o.replace(/(^|[=+\-*\/(\[,&<>]|\\\\|\\(?:left[(\[.|]|cdot|times|quad|qquad|,|;|!|:)|\s)(\s*)(?=[_^](?!\{\s*\}))/g, (m, a, sp) => a + sp + '{}');
+  }
   function setupField(mf, opts = {}) {
     mf.addEventListener('input', () => {
       try {
@@ -162,7 +197,17 @@
         if (st !== v) { const pos = mf.position, n = mf.lastOffset; mf.setValue(st, { silenceNotifications: true }); mf.position = Math.min(mf.lastOffset, pos + (mf.lastOffset - n)); }
       } catch (e) {}
     });
-    try { const sc = { ...mf.inlineShortcuts }; delete sc['*']; sc['**'] = '\\cdot'; if (opts.star !== 'dot') mf.inlineShortcuts = sc; } catch (e) {}
+    try { if (!defaultShortcuts) defaultShortcuts = { ...mf.inlineShortcuts }; if (opts.star !== 'dot') mf.inlineShortcuts = shortcutsFor(defaultShortcuts); } catch (e) {}
+    // Backspace / Delete on the last character of a sub- or superscript removes the empty script slot too
+    let scr = null;
+    mf.addEventListener('keydown', (e) => {
+      if ((e.key !== 'Backspace' && e.key !== 'Delete') || e.ctrlKey || e.metaKey || e.altKey) { scr = null; return; }
+      try { scr = { n: emptyScripts(mf.getValue('latex')), t: performance.now() }; } catch (er) { scr = null; }
+    }, true);
+    mf.addEventListener('input', () => {
+      const p = scr; scr = null; if (!p || performance.now() - p.t > 400) return;
+      try { if (emptyScripts(mf.getValue('latex')) > p.n) mf.executeCommand('deleteBackward'); } catch (e) {}
+    });
     // deleting one bracket of a \left … \right removes the pair and keeps what is inside
     // (MathLive would leave an invisible \left. or select the whole group, so the next key deletes it all)
     const unwrapAround = (a, b) => {
@@ -217,6 +262,7 @@
     enableDrag(mf, opts);
   }
   // leftover signs after a move: "+ -" -> "-", "- -" -> "+", no "+" at the start of a side, none dangling before "=" or at the end
+  function emptyScripts(t) { return (t.match(/[_^]\{\s*(?:\\placeholder(?:\[[^\]]*\])?\{\})?\s*\}/g) || []).length; }
   function tidySigns(t) {
     let o = t, prev;
     do {
@@ -366,5 +412,5 @@
     for (const t of texts) for (const x of (t || '').matchAll(/\\(?:[a-zA-Z]*ref)\*?\s*\{([^}]*)\}/g)) for (const k of x[1].split(',')) { const kk = k.trim(); if (kk in n) n[kk]++; }
     return n;
   }
-  window.StochaBrackets = { unnumberPlan, refCounts, stackAccents, unstackAccents, tidySigns, autoSize: autoSizeBrackets, flipInText, flipInField, BIG, setupField, removeStructure, structureAt, wholeStructure, balancedGroup };
+  window.StochaBrackets = { dropEmptyScripts, shortcutsFor, activeShortcuts, KEEP_SC, unnumberPlan, refCounts, stackAccents, unstackAccents, tidySigns, autoSize: autoSizeBrackets, flipInText, flipInField, BIG, setupField, removeStructure, structureAt, wholeStructure, balancedGroup };
 })();

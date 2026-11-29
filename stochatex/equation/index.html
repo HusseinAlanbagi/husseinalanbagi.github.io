@@ -390,7 +390,7 @@
   </div>
 </main>
 
-<script src="brackets.js?v=55b57fb0f8"></script>
+<script src="brackets.js?v=d6c32e3ea6"></script>
 <script>
 const SOURCES = [
   'mathlive.min.js',
@@ -467,7 +467,9 @@ function start() {
   }
 
   function buildOutput(edited) {
-    let body = window.StochaBrackets?.unstackAccents ? window.StochaBrackets.unstackAccents(mf.getValue('latex')) : mf.getValue('latex');   // stacked accents back to \hat{\tilde{p}}
+    let body = window.StochaBrackets?.unstackAccents ? window.StochaBrackets.unstackAccents(mf.getValue('latex')) : mf.getValue('latex');
+    if (window.StochaBrackets?.dropEmptyScripts) body = window.StochaBrackets.dropEmptyScripts(body);   // no x_{} left behind (round 12)
+    // (above: stacked accents back to \hat{\tilde{p}}
     if (edited && autoSize) body = autoSizeBrackets(body);
     if (wrap.multi) {
       // unwrap the aligned block; anything typed after it joins the last row

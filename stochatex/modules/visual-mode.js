@@ -79,6 +79,7 @@ export function editModel(it) {
 // MathLive writes x_{t}=y; put it back the way people type it: x_t = y
 export function tidyTeX(v) {
   v = globalThis.StochaBrackets?.unstackAccents ? globalThis.StochaBrackets.unstackAccents(v) : v;     // stacked accents back to \hat{\tilde{p}}
+  if (globalThis.StochaBrackets?.dropEmptyScripts) v = globalThis.StochaBrackets.dropEmptyScripts(v);   // no x_{} left behind (round 12)
   return v.replace(/([_^])\{([A-Za-z0-9])\}(?=(.?))/g, (m, op, c, nx) => op + c + (/[A-Za-z0-9]/.test(nx) ? ' ' : ''))
 .replace(/\\bm\{/g, '\\boldsymbol{')
     .replace(/\s*(&?)\s*=\s*/g, (m, amp) => (amp ? ' &= ' : ' = ')).replace(/^ +| +$/g, '').replace(/\\\\ +/g, '\\\\ ');
@@ -89,6 +90,7 @@ import * as VP from './lib/viewplace.js';
 import { modelState } from './lib/model-state.js';
 import { MODEL_COMMENT, steadyState } from './lib/latex-math.js';
 import { cleanTeX } from './lib/clean.js';
+import * as CO from './lib/comment-out.js';
 const LONE_LINE = /^\s*(?:\\(textbf|textit|emph|underline|textsc)\s*\{.*\}|(\$)[^$]+\$|(\\\()[\s\S]*?\\\))\s*[.:,;]?\s*$/;
 const svgCache = new Map();
 function renderMath(tex, display, macros, width = 0) {
@@ -195,7 +197,7 @@ const authorsShort = (e) => !e ? '' : e.names.length > 2 ? e.names[0] + ' et al.
 
 // ---------------------------------------------------------------- one pass over the document
 // Returns { items, info }: items are {from, to, kind, ...} sorted by position; info has numbering and context.
-export function parse(doc) {
+export function parse(doc, pctx) {
   let s = blankComments(doc); const items = [], taken = [];
   const inTaken = (i) => taken.some(r => i >= r.from && i < r.to);
   const lineStart = (i) => doc.lastIndexOf('\n', i - 1) + 1;
@@ -208,7 +210,7 @@ export function parse(doc) {
   // \excludecomment), and \iffalse … \fi. The PDF leaves them out, so the visual view folds them into one grey bar.
   {
     const blank = (a, b) => { s = s.slice(0, a) + s.slice(a, b).replace(/[^\n]/g, ' ') + s.slice(b); };
-    const fold = (a, b, label) => { const from = lineStart(a), to = lineEnd(b); items.push({ kind: 'cblock', from, to, lines: doc.slice(from, to).split('\n').length, label }); taken.push({ from, to }); blank(from, to); };
+    const fold = (a, b, label) => { const from = lineStart(a), to = lineEnd(b); const ours = /^[ \t]*\\iffalse[ \t]*%[ \t]*stochatex: commented out/.test(doc.slice(from, lineEnd(a))); items.push({ kind: 'cblock', from, to, lines: doc.slice(from, to).split('\n').length - (ours ? 2 : 0), label: ours ? 'Commented out' : label, ours }); taken.push({ from, to }); blank(from, to); };
     const names = new Set(['comment']);
     for (const m of s.matchAll(/\\excludecomment\s*\{([^}]*)\}/g)) m[1].split(',').forEach(n => n.trim() && names.add(n.trim()));
     for (const m of s.matchAll(/\\includecomment\s*\{([^}]*)\}/g)) m[1].split(',').forEach(n => names.delete(n.trim()));
@@ -350,16 +352,24 @@ export function parse(doc) {
     const c = closeBrace(s, j); if (c < 0) continue;
     items.push({ kind: 'table', from: b.from, to: b.to, spec: doc.slice(j + 1, c), body: doc.slice(c + 1, b.endItem.from), block: wholeLines(b.from, b.to) });
   }
+  // ---- the rest of the paper (round 12): headings, equations, floats and labels of the files this one \inputs (and,
+  // for a file that the main file \inputs, of everything before it) take part in the numbering as invisible items,
+  // so equation and section numbers continue across files as in the PDF, and \ref to another file has its number
+  if (pctx) {
+    for (const v of pctx.before || []) items.push({ ...v, from: -1, to: -1, virtual: true });
+    for (const m of s.matchAll(/\\(input|include)\s*\{([^}]*)\}/g)) if (m.index >= bodyStart) for (const v of pctx.inputFor(m[2]) || []) items.push({ ...v, from: m.index, to: m.index, virtual: true });
+  }
   items.sort((a, b) => a.from - b.from || b.to - a.to);
 
   // ---- numbering, the way LaTeX would count
+  const npre = !bd && pctx && pctx.pre != null ? pctx.pre : pre;
   const thm = { ...THM_DEFAULT }, thmShared = {}, thmStar = new Set();
-  for (const m of blankComments(pre).matchAll(/\\(?:newtheorem|declaretheorem)(\*?)\s*\{([^}]*)\}\s*(?:\[([^\]]*)\])?\s*(?:\{([^}]*)\})?/g)) {
+  for (const m of blankComments(npre).matchAll(/\\(?:newtheorem|declaretheorem)(\*?)\s*\{([^}]*)\}\s*(?:\[([^\]]*)\])?\s*(?:\{([^}]*)\})?/g)) {
     const name = m[2].trim(); thm[name] = m[4] ? deTeX(m[4]) : name[0].toUpperCase() + name.slice(1); if (m[1]) thmStar.add(name); if (m[3]) thmShared[name] = m[3].trim();
   }
-  const cls = (/\\documentclass\s*(?:\[[^\]]*\])?\s*\{([^}]*)\}/.exec(pre) || [])[1] || 'article';
+  const cls = (/\\documentclass\s*(?:\[[^\]]*\])?\s*\{([^}]*)\}/.exec(npre) || [])[1] || 'article';
   const hasChapters = /book|report|thesis|memoir/.test(cls);
-  const eqWithin = (/\\numberwithin\s*\{equation\}\s*\{(\w+)\}/.exec(pre) || [])[1];
+  const eqWithin = (/\\numberwithin\s*\{equation\}\s*\{(\w+)\}/.exec(npre) || [])[1];
   const counters = [0, 0, 0, 0, 0, 0], cnt = { equation: 0, figure: 0, table: 0, footnote: 0 }, thmCnt = {};
   let appendix = false, anchor = null, floatEnv = null;
   const labels = new Map(), headings = [], cites = [];
@@ -375,7 +385,7 @@ export function parse(doc) {
     if (it.kind === 'heading') {
       const numberedLevel = it.level >= 0 && it.level <= (hasChapters ? 2 : 3);
       if (!it.star && numberedLevel) { counters[it.level]++; for (let l = it.level + 1; l < counters.length; l++) counters[l] = 0; if (eqWithin && HEADINGS[eqWithin] === it.level) cnt.equation = 0; it.num = secNum(it.level); anchor = { type: it.level === 0 ? 'chapter' : it.level === 1 ? 'section' : 'subsection', num: it.num, name: it.level === 0 ? 'Chapter' : appendix && it.level === (hasChapters ? 0 : 1) ? 'Appendix' : 'Section' }; }
-      headings.push({ level: it.level, num: it.num, text: deTeX(doc.slice(it.open + 1, it.close)), from: it.from });
+      if (!it.virtual) headings.push({ level: it.level, num: it.num, text: deTeX(doc.slice(it.open + 1, it.close)), from: it.from });
       continue;
     }
     if (it.kind === 'dmath') {
@@ -411,7 +421,16 @@ export function parse(doc) {
   // citation style
   const natbib = /\\usepackage\s*(\[[^\]]*\])?\s*\{[^}]*natbib/.exec(pre), biblatex = /\\usepackage\s*(\[[^\]]*\])?\s*\{biblatex\}/.exec(pre);
   const authorYear = natbib ? !/numbers|super/.test(natbib[1] || '') : biblatex ? /authoryear|apa|chicago|ext-authoryear/.test(biblatex[1] || '') : false;
-  return { items, blocks, info: { labels, headings, cites, authorYear, macros: macroDefs(doc), title: titleArgs(doc), bodyStart, cls } };
+  const flat = pctx ? items.slice() : items;
+  if (pctx) for (let k = items.length - 1; k >= 0; k--) if (items[k].virtual) items.splice(k, 1);
+  return { items, flat, blocks, info: { labels, headings, cites, authorYear, macros: macroDefs(doc), title: titleArgs(doc), bodyStart, cls } };
+}
+// the parts of a parsed file that count in the numbering, as plain copies (headings keep their title)
+const COUNTS = new Set(['heading', 'appendix', 'dmath', 'env', 'caption', 'label', 'footnote']);
+export function countingItems(p, text, cut = Infinity) {
+  return (p.flat || p.items).filter(x => x.from < cut && (COUNTS.has(x.kind) && x.from >= 0 || x.virtual)).map(x => x.virtual ? { ...x } : {
+    kind: x.kind, level: x.level, star: x.star, env: x.env, end: x.end, body: x.body, numbered: x.numbered, arg: x.arg, pos: x.from,
+    ...(x.kind === 'heading' ? { title: x.title ?? deTeX(text.slice(x.open + 1, x.close)) } : {}) });
 }
 // split the body of align-like maths into rows at top-level \\ (not inside braces or nested environments)
 function splitRows(body) {
@@ -606,36 +625,101 @@ export default {
       for (const p of ctx.project.files()) if (/\.bib$/i.test(p)) { const t = ctx.project.read(p); if (typeof t === 'string') for (const [k, v] of parseBib(t)) m.set(k, v); }
       return (bibCache = m);
     };
-    ctx.on('change', (p) => { if (/\.bib$/i.test(p || '')) { bibCache = null; poke(); } });
-    ctx.on('files', () => { bibCache = null; poke(); });
+    ctx.on('change', (p) => { if (/\.bib$/i.test(p || '')) { bibCache = null; tableCache.clear(); poke(); } });
+    ctx.on('files', () => { bibCache = null; tableCache.clear(); poke(); });
 
     // ---- widgets
     const reveal = (view, pos) => (e) => { if (e.button !== 0) return; e.preventDefault(); view.dispatch({ selection: { anchor: pos }, scrollIntoView: false }); view.focus(); };
-    const contentWidth = (view) => { const c = view.contentDOM, cs = getComputedStyle(c); return Math.round((c.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight)) / 20) * 20; };
+    // the text column's width, read once and kept until the column is resized (reading it for every equation that
+    // scrolls into view forced a layout each time; round 12)
+    const cwCache = new WeakMap(), cwWatched = new WeakSet();
+    const fitCache = new Map(), lastFitW = new WeakMap(), eqHeight = new Map();
+    const contentWidth = (view) => {
+      const k = cwCache.get(view); if (k != null) return k;
+      const c = view.contentDOM, cs = getComputedStyle(c);
+      const w = Math.round((c.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight)) / 20) * 20;
+      if (!cwWatched.has(c)) { cwWatched.add(c); new ResizeObserver(() => cwCache.delete(view)).observe(c); }
+      cwCache.set(view, w); return w;
+    };
+    // ---- the cursor where you click (round 12, item 13): which symbol of the drawn equation was clicked (its place
+    // among the drawn symbols, and its left or right half), so the field can put the cursor on the same symbol
+    function glyphsOf(root) { return [...root.querySelectorAll('svg use[data-c], svg text')].filter(g => !g.closest('svg[data-labels], [data-mml-node="mtd"][data-labels], .mjx-label')); }
+    function pickGlyph(el, x, y) {
+      try {
+        const gs = glyphsOf(el); if (!gs.length) return null;
+        let best = -1, bd = Infinity, right = false;
+        gs.forEach((g, i) => { const r = g.getBoundingClientRect(); if (!r.width && !r.height) return;
+          const dx = x < r.left ? r.left - x : x > r.right ? x - r.right : 0, dy = y < r.top ? r.top - y : y > r.bottom ? y - r.bottom : 0, d = dx * dx * 1 + dy * dy * 4;
+          if (d < bd) { bd = d; best = i; right = x > (r.left + r.right) / 2; } });
+        const box = (el.querySelector('mjx-container svg') || el).getBoundingClientRect(), g = gs[best].getBoundingClientRect();
+        const code = gs[best].getAttribute('data-c'); let ch = '';
+        try { ch = code ? String.fromCodePoint(parseInt(code, 16)).normalize('NFKC') : (gs[best].textContent || ''); } catch {}
+        const rel = (px, a, w) => (w ? (px - a) / w : 0.5);
+        return { k: best, n: gs.length, right, ch, gx: rel((g.left + g.right) / 2, box.left, box.width), gy: rel((g.top + g.bottom) / 2, box.top, box.height), fx: rel(x, box.left, box.width), fy: rel(y, box.top, box.height) };
+      } catch { return null; }
+    }
+    // the same symbol in the MathLive field: by count when both drawings have as many symbols, else by position
+    function placeCaret(mf, at) {
+      if (at === 'start') { mf.position = 0; return; }
+      if (!at || at === 'end') { mf.position = mf.lastOffset; return; }
+      try {
+        const root = mf.shadowRoot, cont = root?.querySelector('.ML__latex') || root?.querySelector('.ML__content');
+        const spans = cont ? [...cont.querySelectorAll('span')].filter(s0 => s0.childNodes.length === 1 && s0.firstChild.nodeType === 3 && s0.textContent.trim() && s0.textContent !== '\u200b' && !s0.closest('.ML__placeholder')) : [];
+        // the same character at about the same place in the drawing (MathLive lays out fractions denominator first,
+        // so the order of symbols is not enough)
+        let x, y;
+        const cb = cont && cont.getBoundingClientRect();
+        if (cb && spans.length) {
+          const same = spans.filter(s0 => s0.textContent.normalize('NFKC') === at.ch);
+          let best = null, bd = Infinity;
+          for (const s0 of (same.length ? same : spans)) { const r = s0.getBoundingClientRect(); const dx = ((r.left + r.right) / 2 - cb.left) / (cb.width || 1) - at.gx, dy = ((r.top + r.bottom) / 2 - cb.top) / (cb.height || 1) - at.gy; const d = dx * dx + dy * dy * 0.5; if (d < bd) { bd = d; best = r; } }
+          if (best) { x = at.right ? best.right - 1 : best.left + 1; y = (best.top + best.bottom) / 2; }
+        }
+        if (x == null && cb) { x = cb.left + at.fx * cb.width; y = cb.top + at.fy * cb.height; }
+        if (x == null) { mf.position = mf.lastOffset; return; }
+        const off = mf.getOffsetFromPoint(x, y, { bias: at.right ? 1 : -1 });
+        mf.position = off >= 0 ? off : mf.lastOffset;
+      } catch { mf.position = mf.lastOffset; }
+    }
+    const quietEdit = () => ctx.settings.get('eqQuiet', true);
+    // → just before a drawn equation (or ← just after it) goes into it, as into a word (round 12)
+    function enterMath(v, dir) {
+      if (!clickEdits() || v.state.field(editField, false) || v.state.readOnly) return false;
+      const sel = v.state.selection.main; if (!sel.empty) return false;
+      const d = v.state.doc, pos = sel.head, items = v.state.field(field, false)?.p.items || [];
+      const x = items.find(y => (y.kind === 'imath' || y.kind === 'dmath') && editModel(y) && (dir > 0
+        ? (y.from === pos || (y.kind === 'dmath' && y.block && d.lineAt(y.from).from - 1 === pos))
+        : (y.to === pos || (y.kind === 'dmath' && y.block && d.lineAt(y.to).to + 1 === pos))));
+      if (!x) return false;
+      startEdit(v, x, dir > 0 ? 'start' : 'end'); return true;
+    }
     class MathWidget extends WidgetType {
       constructor(it, macros, ready, fit, mc) { super(); this.it = it; this.macros = macros; this.ready = ready; this.fit = fit; this.tex = mathTex(it); this.mc = mc || null; this.mcKey = mc ? mc.status + (mc.override || '') : ''; }
       eq(o) { return o.tex === this.tex && o.macros === this.macros && o.ready === this.ready && o.fit === this.fit && o.it.from === this.it.from && o.mcKey === this.mcKey; }
       toDOM(view) {
         const display = this.it.kind === 'dmath';
         const el = h(display ? 'div' : 'span', { class: display ? 'vz-dmath' : 'vz-imath', title: 'Click to edit the LaTeX · Ctrl+E opens the equation editor' });
-        if (this.ready) {
+        const fw = display && this.fit && this.ready ? lastFitW.get(view) : 0, fhit = fw && fitCache.get(fitKey(this, fw - 4));
+        if (fhit) { applyFit(el, fhit); el._fit = fitKey(this, fw - 4); el._h = fhit.h; eqHeight.set(this.tex, fhit.h); }
+        else if (this.ready) {
           const r = renderMath(this.tex, display, this.macros, display ? contentWidth(view) : 0);
           if (r.html) el.innerHTML = r.html; else el.textContent = this.tex;
           if (r.error) { el.classList.add('vz-err'); el.title = 'This equation has a problem: ' + r.error; }
+          if (display && r.html && !eqHeight.has(this.tex)) { const m = /height="([\d.]+)ex"/.exec(r.html); if (m) eqHeight.set(this.tex, Math.round(+m[1] * 8 + 12)); }
         } else { el.textContent = (this.it.tex || this.it.body || '').trim(); el.classList.add('vz-wait'); }
         el.addEventListener('mousedown', (e) => {
           if (e.button !== 0) return;
-          if (!e.altKey && clickEdits() && editModel(this.it)) { e.preventDefault(); startEdit(view, this.it); return; }
+          if (!e.altKey && clickEdits() && editModel(this.it)) { e.preventDefault(); startEdit(view, this.it, pickGlyph(el, e.clientX, e.clientY)); return; }
           reveal(view, display ? this.it.inner : this.it.from + 1)(e);
         });
         if (this.ready && editModel(this.it)) el.title = clickEdits() ? 'Click to edit in place · Alt+click shows the LaTeX' : 'Click to edit the LaTeX · Ctrl+E opens the equation editor';
-        if (display && this.fit && this.ready) watchFit(el, () => fitMath(el, this, view));
+        if (display && this.fit && this.ready) watchFit(el, (w) => { lastFitW.set(view, w); fitMath(el, this, view, w); if (el._h) eqHeight.set(this.tex, el._h); });
         if (display && this.mc) el.append(mcChip(view, this.it, this.mc));
         return el;
       }
       destroy(el) { el._ro?.disconnect(); }
       ignoreEvent() { return true; }
-      get estimatedHeight() { return this.it.kind === 'dmath' ? 48 : -1; }
+      get estimatedHeight() { return this.it.kind === 'dmath' ? (eqHeight.get(this.tex) || 48) : -1; }
     }
     // ---- editing an equation in place (MathLive), instead of jumping to its LaTeX
     const setEdit = StateEffect.define();
@@ -659,7 +743,7 @@ export default {
     }
     const autoSizeOn = () => { try { return JSON.parse(localStorage.getItem('olve-autosize') || 'false') === true; } catch { return false; } };
     // small line icons for the in-place editor bar
-    const ICO = { copy: 'M9 9h10v10H9z M5 15V5h10', chev: 'M6 9l6 6 6-6', code: 'M8 7l-5 5 5 5 M16 7l5 5-5 5 M13.500 5l-3 14', hash: 'M5 9h14 M5 15h14 M10 4L8 20 M16 4l-2 16',
+    const ICO = { pen: 'M4 20h4L19 9l-4-4L4 16z M14 6l4 4', copy: 'M9 9h10v10H9z M5 15V5h10', chev: 'M6 9l6 6 6-6', code: 'M8 7l-5 5 5 5 M16 7l5 5-5 5 M13.500 5l-3 14', hash: 'M5 9h14 M5 15h14 M10 4L8 20 M16 4l-2 16',
       tag: 'M3 11.500V4h7.500L21 14.500 13.500 22z M7.500 7.500h.010', expand: 'M14 4h6v6 M20 4l-7 7 M10 20H4v-6 M4 20l7-7', trash: 'M4 7h16 M9 7V4h6v3 M6 7l1 13h10l1-13 M10 11v6 M14 11v6',
       more: 'M5 12h.010 M12 12h.010 M19 12h.010', check: 'M5 12.500l4.500 4.500L19 7',
       dup: 'M8 8h11v11H8z M5 16V5h11 M13.500 11v5 M11 13.500h5', close: 'M6 6l12 12M18 6L6 18', palette: 'M6 18L12 4l6 14M8.500 12.500h7 M4 21h16', strike: 'M5 20L19 4 M8 8l8 8', link: 'M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1 M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1', listcheck: 'M4 5h16M4 12h10M4 19h7 M14 17.500l2.500 2.500L21 15', cut: 'M6 20a2.500 2.500 0 1 0 0-5 2.500 2.500 0 0 0 0 5z M18 20a2.500 2.500 0 1 0 0-5 2.500 2.500 0 0 0 0 5z M7.800 15.700 17 4 M16.200 15.700 7 4',
@@ -885,17 +969,26 @@ export default {
       // the drawing's reading of the paper, or (Visual off) a fresh one
       const P = () => view.state.field(field, false)?.p || parse(view.state.doc.toString());
     const copyText = async (text, what) => { try { await navigator.clipboard.writeText(text); ctx.ui.toast('Copied ' + what + '.'); } catch { ctx.ui.toast('The browser did not allow copying.', 'warn'); } };
-    // Copy's main click: just the maths (no \begin, label or $), ready to paste into another equation or a cell
+    // Copy's main click (round 12): the equation as it is written, \[ … \], $$ … $$, $ … $, \( … \) or its whole
+    // environment, without \label and % model comments (a pasted copy must not clash with the original).
+    // Setting copyIcon = 'maths' gives the old behaviour: just the maths.
+    const formOf = (x) => { const s0 = view.state.sliceDoc(x.from, Math.min(x.to, x.from + 40)), m = /^\\begin\{([^}]*)\}/.exec(s0);
+      return m ? '\\begin{' + m[1] + '}' : s0.startsWith('\\[') ? '\\[ … \\]' : s0.startsWith('$$') ? '$$ … $$' : s0.startsWith('\\(') ? '\\( … \\)' : s0.startsWith('$') ? '$ … $' : 'LaTeX'; };
+    const asWritten = (x) => view.state.sliceDoc(x.from, x.to).replace(/[ \t]*\\label\{[^}]*\}/g, '')
+      .split('\n').map(l => l.replace(MODEL_COMMENT, '').replace(/[ \t]+$/, '')).filter(l => l.trim()).join('\n');
+    const justMaths = () => code ? tidyTeX(mf.getValue('latex').replace(EXTRA, '').trim()) : tidyTeX(mf.getValue('latex'));
     function copyQuick() {
-      const t = code ? tidyTeX(mf.getValue('latex').replace(EXTRA, '').trim()) : tidyTeX(mf.getValue('latex'));
-      copyText(t, 'the equation');
+      const x = itemNow();
+      if (!x || ctx.settings.get('copyIcon', 'written') === 'maths') return copyText(justMaths(), 'the equation');
+      copyText(asWritten(x), 'the equation as ' + formOf(x) + (/\\label\{/.test(view.state.sliceDoc(x.from, x.to)) ? ' (without its label)' : ''));
     }
     function copyMenu(anchor) {
       const x = itemNow(); if (!x) return;
       const label = ((x.body || '').match(/\\label\{([^}]*)\}/) || [])[1];
       ctx.ui.menu(anchor, [
-        { label: 'LaTeX, as in the paper', hint: x.kind === 'dmath' ? (!x.env ? '\\[ … \\]' : '\\begin{' + x.env + '}') : '$ … $', onClick: () => copyText(view.state.sliceDoc(x.from, x.to), 'the LaTeX') },
-        { label: 'Just the equation', hint: 'no \\begin, labels or $', onClick: () => copyText(tidyTeX(mf.getValue('latex')), 'the equation') },
+        { label: 'As written', hint: formOf(x), title: 'The equation with its own delimiters or environment, without \\label (what the copy button gives)', onClick: () => copyText(asWritten(x), 'the equation as ' + formOf(x)) },
+        { label: 'Just the maths', hint: 'no \\begin, labels or $', onClick: () => copyText(justMaths(), 'the maths') },
+        { label: 'As in the paper, with the label', hint: label ? '\\label{' + label + '}' : '', onClick: () => copyText(view.state.sliceDoc(x.from, x.to), 'the LaTeX') },
         { label: 'For Word (MathML)', title: 'Pastes into Word as an editable equation', onClick: () => { const m = mf.getValue('math-ml'); copyText(/^<math/.test(m) ? m : `<math xmlns="http://www.w3.org/1998/Math/MathML" display="block">${m}</math>`, 'the equation for Word'); } },
         { label: 'As an image (PNG)', onClick: () => copyImage(x) },
         ...(label ? ['-', { label: `A reference: \\eqref{${label}}`, onClick: () => copyText(`\\eqref{${label}}`, 'the reference') }] : []),
@@ -1095,7 +1188,7 @@ export default {
     }
       return { copyText, copyQuick, copyMenu, copyImage, duplicate, cutEquation, fitPage, moreMenu, toggleNumber, deleteEq, editLabel, box };
     }
-    async function startEdit(view, it) {
+    async function startEdit(view, it, at) {
       if (roNote(view)) return;
       let MF;
       try { MF = await loadMathLive(); } catch (e) { ctx.ui.toast('The equation editor could not be loaded: ' + e.message, 'err'); return; }
@@ -1118,8 +1211,8 @@ export default {
       // the bar above: what you do with the whole equation (copy, duplicate, cut, number, label), ⋯ for the rest
       const bar = h('span', { class: 'vz-edit-bar' },
         h('span', { class: 'vz-split' },
-          btn(ico('copy'), 'Copy: the equation’s maths as LaTeX (▾ for Word, an image, the whole environment or a reference)', () => copyQuick()),
-          btn(ico('chev', 10), 'More ways to copy: LaTeX as in the paper, for Word, as an image, a reference', (b) => copyMenu(b), 'vz-split-dd')),
+          btn(ico('copy'), 'Copy the equation as written (\\[ … \\], $$ … $$, \\begin{…}), without its label (▾ just the maths, Word, an image, a reference)', () => copyQuick()),
+          btn(ico('chev', 10), 'More ways to copy: just the maths, with the label, for Word, as an image, a reference', (b) => copyMenu(b), 'vz-split-dd')),
         btn(ico('dup'), 'Duplicate: a copy right below this equation, open for editing; its label gets a number (Ctrl+Shift+D)', () => { const x = itemNow(); if (x) duplicate(x, false); }),
         btn(ico('cut'), 'Cut: the whole equation, with its \\begin … \\end and label; paste it anywhere (Ctrl+Z puts it back)', () => { const x = itemNow(); if (x) cutEquation(x); }),
         ...(display ? [
@@ -1163,6 +1256,20 @@ export default {
       };
       const el = h(display ? 'div' : 'span', { class: display ? 'vz-edit' : 'vz-edit vz-edit-i' }, mf, tag, ...(display ? [h('div', { class: 'vz-edit-head' }, idChips, bar), fmtBar] : [fmtBar, bar]));
       const sess = session = { el, mf, model, view, base: null, orig: model.body };
+      // no visible editor (setting eqQuiet, on by default): no frame, the bars only while the pointer is on the
+      // equation or part of it is selected; → / ← at its ends leave it into the text, as in prose
+      if (quietEdit()) el.classList.add('vz-quiet');
+      mf.addEventListener('selection-change', () => { try { const r = mf.selection.ranges[0]; el.classList.toggle('vz-has-sel', r[0] !== r[1]); } catch {} });
+      mf.addEventListener('move-out', (e) => {
+        if (session !== sess) return;
+        const d = e.detail?.direction; e.preventDefault();
+        const ed = view.state.field(editField, false), x = ed && view.state.field(field, false)?.p.items.find(y => y.from === ed.from);
+        if (!x) return finishEdit(true);
+        const fwd = d === 'forward' || d === 'downward';
+        let pos = fwd ? x.to : x.from;
+        if (x.kind === 'dmath' && x.block) { const d0 = view.state.doc; pos = fwd ? Math.min(d0.length, d0.lineAt(x.to).to + 1) : Math.max(0, d0.lineAt(x.from).from - 1); }
+        finishEdit(true, pos);
+      });
       requestAnimationFrame(() => { try { drawIds(); } catch (e) { console.warn(e); } });
       // both bars stay inside the editor, whatever the window width: shifted sideways if needed, and the format
       // bar's rows wrap when even that is not enough
@@ -1171,7 +1278,7 @@ export default {
         const sd = view.scrollDOM, box = sd.getBoundingClientRect(), minL = box.left + 4, maxR = box.left + sd.clientWidth - 4;
         fmtBar.style.maxWidth = Math.max(160, maxR - minL) + 'px';
         // the head (chips and top bar) may wrap onto two lines in a narrow column: the field moves down to make room
-        const head = el.querySelector('.vz-edit-head'); if (head) el.style.paddingTop = Math.max(28, head.offsetHeight + 6) + 'px';
+        const head = el.querySelector('.vz-edit-head'); if (head && !el.classList.contains('vz-quiet')) el.style.paddingTop = Math.max(28, head.offsetHeight + 6) + 'px';
         for (const b of [bar, fmtBar]) {
           b.style.transform = '';
           const r = b.getBoundingClientRect(); let dx = 0;
@@ -1236,10 +1343,10 @@ export default {
       // pasting a whole equation (with \begin … \end, \[ \] or $ $) into a field takes only the maths
       el.addEventListener('paste', (e) => {
         const t = e.clipboardData?.getData('text/plain') || '';
-        const m = /^\s*(?:\\begin\{(?:equation|align|gather|multline|displaymath)\*?\}([\s\S]*)\\end\{(?:equation|align|gather|multline|displaymath)\*?\}|\\\[([\s\S]*)\\\]|\$\$([\s\S]*)\$\$|\$([^$]*)\$)\s*$/.exec(t);
+        const m = /^\s*(?:\\begin\{(?:equation|align|flalign|gather|multline|displaymath)\*?\}([\s\S]*)\\end\{(?:equation|align|flalign|gather|multline|displaymath)\*?\}|\\\[([\s\S]*)\\\]|\$\$([\s\S]*)\$\$|\\\(([\s\S]*)\\\)|\$([^$]*)\$)\s*$/.exec(t);
         if (!m) return;
         e.preventDefault(); e.stopPropagation();
-        mf.insert((m[1] ?? m[2] ?? m[3] ?? m[4]).replace(EXTRA, '').trim(), { format: 'latex' });
+        mf.insert((m[1] ?? m[2] ?? m[3] ?? m[4] ?? m[5]).replace(EXTRA, '').replace(/%[^\n]*/g, '').trim(), { format: 'latex' });
       }, true);
       // Ctrl+B / Ctrl+I / Ctrl+U inside the equation: bold, italic, underlined maths
       el.addEventListener('keydown', (e) => {
@@ -1253,7 +1360,7 @@ export default {
       const { copyText, copyQuick, copyMenu, copyImage, duplicate, cutEquation, fitPage, moreMenu, toggleNumber, deleteEq, editLabel, box } = eqTools(view, mf, itemNow, () => session && session.mf === mf ? session : null, false);
       view.dispatch({ effects: setEdit.of({ from: it.from, bodyFrom, bodyTo }) });
       // the paper's own \newcommand macros (MathLive takes them only once the field is on the page)
-      requestAnimationFrame(() => { try { window.StochaBrackets?.setupField(mf, { note: (m) => ctx.ui.toast(m) }); } catch {} try { if (Object.keys(macros).length) { mf.macros = { ...mf.macros, ...macros }; mf.value = stack(model.field); } sess.base = tidyTeX(mf.getValue('latex')); mf.focus(); mf.position = mf.lastOffset; } catch {} });
+      requestAnimationFrame(() => { try { window.StochaBrackets?.setupField(mf, { note: (m) => ctx.ui.toast(m) }); } catch {} try { if (Object.keys(macros).length) { mf.macros = { ...mf.macros, ...macros }; mf.value = stack(model.field); } sess.base = tidyTeX(mf.getValue('latex')); mf.focus(); placeCaret(mf, at); } catch {} });
     }
     function finishEdit(focus, pos) {
       const sess = session; if (!sess) return;
@@ -1295,18 +1402,36 @@ export default {
       if (next !== line.text) view.dispatch({ changes: { from: line.from, to: line.to, insert: next }, userEvent: 'input.model' });
     }
     // run fn now and whenever the element's width changes
+    // (the width comes from the ResizeObserver entry, so watching does not force a layout per equation)
     function watchFit(el, fn) {
       let w = -1;
-      const go = () => { if (!el.isConnected) return; const cw = el.clientWidth; if (cw && cw !== w) { w = cw; fn(); } };
-      requestAnimationFrame(go);
-      el._ro = new ResizeObserver(() => requestAnimationFrame(go)); el._ro.observe(el);
+      el._ro = new ResizeObserver((en) => {
+        const cw = Math.round(en[0]?.contentRect.width || 0);
+        if (cw && cw !== w) { w = cw; requestAnimationFrame(() => { if (el.isConnected) fn(cw); }); }
+      });
+      el._ro.observe(el);
+    }
+    // finished drawings (after breaking and scaling) by equation and width: an equation that scrolls back into view
+    // is put back as it was, with no MathJax and no measuring
+    const fitKey = (wd, avail) => avail + '\u0001' + wd.macros + '\u0001' + wd.tex;
+    function applyFit(el, f) {
+      const chip = el.querySelector(':scope > .vz-mc');
+      if (!f.tpl) { f.tpl = document.createElement('template'); f.tpl.innerHTML = f.html; }
+      el.replaceChildren(f.tpl.content.cloneNode(true)); if (chip) el.append(chip);
+      if (f.zoom) { const c = el.firstElementChild; if (c) c.style.zoom = f.zoom; }
+      el.classList.toggle('vz-fitted', !!f.fitted);
     }
     // web layout: a display equation wider than the column is broken at + − = (as an aligned block); if a piece
     // cannot be broken (a wide matrix, one long fraction), it is scaled down to fit
-    function fitMath(el, wd, view) {
-      const avail = el.clientWidth - 4; if (avail < 80) return;
+    function fitMath(el, wd, view, cw) {
+      const avail = (cw || el.clientWidth) - 4; if (avail < 80) return;
+      const key = fitKey(wd, avail);
+      if (el._fit === key) return;
+      const hit = fitCache.get(key);
+      if (hit) { applyFit(el, hit); el._fit = key; if (hit.h !== el._h) { el._h = hit.h; view.requestMeasure(); } return; }
       const draw = (tex) => { const r = renderMath(tex, true, wd.macros, Math.round(avail / 20) * 20); if (r.html) { const chip = el.querySelector(':scope > .vz-mc'); el.innerHTML = r.html; if (chip) el.append(chip); } return el.querySelector('svg'); };
       let svg = draw(wd.tex); if (!svg) return;
+      let zoom = 0, fitted = false;
       const W = svg.getBoundingClientRect().width;
       if (W > avail + 1) {
         const ex = parseFloat(svg.getAttribute('width')) || 0, pxPerEx = ex && !/%/.test(svg.getAttribute('width')) ? W / ex : (parseFloat(svg.style.minWidth) ? W / parseFloat(svg.style.minWidth) : 8);
@@ -1320,9 +1445,18 @@ export default {
           svg = draw(`\\begin{align*}${body}\\end{align*}`) || svg;
         }
         const W2 = svg.getBoundingClientRect().width;
-        if (W2 > avail + 1) { const z = Math.max(0.75, avail / W2); const c = el.firstElementChild; if (c) c.style.zoom = z; }
-        el.classList.toggle('vz-fitted', true);
+        if (W2 > avail + 1) { const z = Math.max(0.75, avail / W2); const c = el.firstElementChild; if (c) c.style.zoom = z; zoom = z; }
+        el.classList.toggle('vz-fitted', true); fitted = true;
       }
+      const chip = el.querySelector(':scope > .vz-mc');
+      if (chip) chip.remove();
+      // keep the zoom (set on the container) when the drawing becomes a picture
+      const c0 = el.firstElementChild; const z0 = c0 && c0.style.zoom; if (z0) c0.style.zoom = '';
+      const html = el.innerHTML; if (z0) c0.style.zoom = z0;
+      if (chip) el.append(chip);
+      if (fitCache.size > 1500) fitCache.clear();
+      fitCache.set(key, { html, zoom, fitted, h: Math.round(el.offsetHeight) });
+      el._fit = key; el._h = Math.round(el.offsetHeight);
       view.requestMeasure();
     }
     function mathTex(it) {
@@ -2136,7 +2270,18 @@ export default {
       return parts.join('').replace(/\u0001b\u0002([\s\S]*?)\u0003/g, '<b>$1</b>').replace(/\u0001i\u0002([\s\S]*?)\u0003/g, '<i>$1</i>');
     };
     const deTeXKeep = (t) => deTeX(true && t.replace(/\\(textbf|mathbf|bfseries)\s*\{([^{}]*)\}/g, '\u0001b\u0002$2\u0003').replace(/\\(textit|emph)\s*\{([^{}]*)\}/g, '\u0001i\u0002$2\u0003').replace(/\\(multirow)\s*\{[^}]*\}\s*\{[^}]*\}\s*\{([^{}]*)\}/g, '$2').replace(/\\(cmidrule|cline)\s*(\([^)]*\))?\s*\{[^}]*\}/g, ''), true);
+    // drawn tables are kept by their source, so a table that scrolls back into view is copied, not built again
+    const tableCache = new Map();
     function tableEl(it, macros) {
+      const key = (ready ? 'R' : 'W') + it.spec + '\u0001' + macros + '\u0001' + it.body;
+      let tpl = tableCache.get(key);
+      if (!tpl) { tpl = tableBuild(it, macros); if (tableCache.size > 400) tableCache.clear(); tableCache.set(key, tpl); }
+      const table = tpl.cloneNode(true);
+      const wrapEl = h('div', { class: 'vz-tablewrap', title: 'Click a cell to fill in the table (Alt+click shows the LaTeX)' }, table);
+      if (layers.page && layout === 'web') watchFit(wrapEl, () => { table.style.zoom = ''; const a = wrapEl.clientWidth - 4, w = table.getBoundingClientRect().width; if (w > a) table.style.zoom = Math.max(0.5, a / w); });
+      return wrapEl;
+    }
+    function tableBuild(it, macros) {
       const aligns = []; const spec = it.spec.replace(/@\{[^}]*\}|!\{[^}]*\}|>\{[^}]*\}|<\{[^}]*\}|\|/g, '').replace(/\*\{(\d+)\}\{([^}]*)\}/g, (m, n, x) => x.repeat(+n));
       for (const m of spec.matchAll(/([lcrXSD])|[pmb]\{[^}]*\}|d\{[^}]*\}/g)) aligns.push(m[1] === 'r' || m[1] === 'S' || m[1] === 'D' || m[0][0] === 'd' ? 'right' : m[1] === 'c' ? 'center' : 'left');
       const table = h('table', { class: 'vz-table' });
@@ -2157,9 +2302,7 @@ export default {
         table.append(tr);
       }
       if (pending.trim() && table.lastChild) table.lastChild.classList.add(...pending.trim().split(/\s+/).map(r => 'after-' + r));
-      const wrapEl = h('div', { class: 'vz-tablewrap', title: 'Click a cell to fill in the table (Alt+click shows the LaTeX)' }, table);
-      if (layers.page && layout === 'web') watchFit(wrapEl, () => { table.style.zoom = ''; const a = wrapEl.clientWidth - 4, w = table.getBoundingClientRect().width; if (w > a) table.style.zoom = Math.max(0.5, a / w); });
-      return wrapEl;
+      return table;
     }
     function splitCells(row) {
       const out = []; let d = 0, last = 0;
@@ -2249,7 +2392,8 @@ export default {
         }
         if (near(it) || inZone(it)) { if (it.kind === 'dmath' || it.kind === 'imath') add(it.from, it.to, Decoration.mark({ class: 'vz-src-math' })); continue; }
         switch (it.kind) {
-          case 'cblock': ranges.push(Decoration.replace({ block: true, widget: new Html('cb' + it.from + it.lines + it.label, () => h('div', { class: 'vz-cblock-w' }, h('div', { class: 'vz-cblock', title: 'Not in the PDF. Click to show the LaTeX.' }, `${it.label} · ${it.lines} line${it.lines === 1 ? '' : 's'} · not in the PDF`)), it.from + 1) }).range(it.from, it.to)); covered.push({ from: it.from, to: it.to }); break;
+          case 'cblock': ranges.push(Decoration.replace({ block: true, widget: new Html('cb' + it.from + it.lines + it.label + !!it.ours, () => h('div', { class: 'vz-cblock-w' }, h('div', { class: 'vz-cblock', title: 'Not in the PDF. Click to show the LaTeX.' }, `${it.label} · ${it.lines} line${it.lines === 1 ? '' : 's'} · not in the PDF`,
+            it.ours ? h('button', { class: 'vz-cblock-back', title: 'Remove the two marker lines: this part is in the PDF again (Ctrl+Z undoes it)', onMousedown: (e) => { e.preventDefault(); e.stopPropagation(); const v = e.currentTarget.closest('.cm-editor') && allViews().find(x => x.dom.contains(e.currentTarget)); if (v) bringBack(v, it.from); } }, 'Bring it back') : null)), it.from + 1) }).range(it.from, it.to)); covered.push({ from: it.from, to: it.to }); break;
           case 'preamble': ranges.push(Decoration.replace({ block: true, widget: new Html('pre' + it.lines, () => h('div', { class: 'vz-preamble-w' }, h('div', { class: 'vz-preamble', title: 'Click to show the preamble' }, `Preamble · ${it.lines} lines of packages and settings`)), 1) }).range(it.from, it.to)); break;
           case 'comment': hideRange(it.from, it.to); break;
           case 'dmath': {
@@ -2359,7 +2503,60 @@ export default {
       try { return Decoration.set(ranges, true); }
       catch (e) { console.warn('visual view', e); return Decoration.none; }
     }
-    const read = (state) => parse(state.doc.toString());
+    // ---- numbering across files (round 12, item 6): what the other files of the paper contribute, cached by their text
+    const resolveTex = (n) => { n = (n || '').trim().replace(/^\.\//, ''); for (const c of [n, n + '.tex']) if (ctx.project.exists(c)) return c; return null; };
+    const inputsIn = (t) => [...blankComments(t).matchAll(/\\(input|include)\s*\{([^}]*)\}/g)].map(m => ({ at: m.index, file: resolveTex(m[2]), name: m[2] }));
+    const vCache = new Map();
+    // the counting items of a whole file, with its own \input files inside
+    function fileCounting(path, depth = 0, seen = new Set()) {
+      if (!path || depth > 8 || seen.has(path)) return [];
+      const t = ctx.project.read(path); if (typeof t !== 'string') return [];
+      const seen2 = new Set(seen).add(path);
+      const subs = new Map(inputsIn(t).filter(x => x.file).map(x => [x.name, fileCounting(x.file, depth + 1, seen2)]));
+      const key = [...subs.values()].map(a => a._id || 0).join(',');
+      const c = vCache.get(path); if (c && c.t === t && c.key === key) return c.items;
+      let items = [];
+      try { const p = parse(t, { pre: '', inputFor: (n) => subs.get(n) || [] }); items = countingItems(p, t); } catch (e) { console.warn('numbering', path, e); }
+      items._id = (fileCounting.n = (fileCounting.n || 0) + 1);
+      vCache.set(path, { t, key, items }); return items;
+    }
+    // for one file: the main file's preamble, everything of the paper before it, and what each \input brings
+    function pctxFor(path) {
+      const main = ctx.project.mainFile; if (!path || !main || !/\.(tex|ltx)$/i.test(path)) return null;
+      const inputFor = (n) => { const f = resolveTex(n); return f && f !== path ? fileCounting(f, 1, new Set([path])) : []; };
+      if (path === main) return { pre: null, before: [], inputFor };
+      // the chain of files from the main file down to this one
+      const chain = [];
+      const find = (f, d, seen) => { if (d > 8 || seen.has(f)) return false; seen.add(f); chain.push(f); if (f === path) return true;
+        const t = ctx.project.read(f); if (typeof t === 'string') for (const x of inputsIn(t)) if (x.file && find(x.file, d + 1, seen)) return true; chain.pop(); return false; };
+      if (!find(main, 0, new Set())) return null;   // not part of the paper: numbered on its own
+      const mt = ctx.project.read(main) || '', bd = /\\begin\{document\}/.exec(blankComments(mt));
+      const before = [];
+      for (let i = 0; i < chain.length - 1; i++) {
+        const f = chain[i], t = ctx.project.read(f) || '', next = chain[i + 1];
+        const cut = inputsIn(t).find(x => x.file === next)?.at ?? t.length;
+        try { const p = parse(t, { pre: i === 0 ? null : (bd ? mt.slice(0, bd.index) : ''), inputFor: (n) => { const g = resolveTex(n); return g && g !== next ? fileCounting(g, 1, new Set(chain)) : []; } }); before.push(...countingItems(p, t, cut)); } catch (e) { console.warn('numbering', f, e); }
+      }
+      return { pre: bd ? mt.slice(0, bd.index) : '', before, inputFor };
+    }
+    const pathOf = (state) => { try { if (ctx.cm.viewId && state.facet(ctx.cm.viewId) === 'pane') return (ctx.editor.panes || [])[0]?.path || ctx.editor.path; } catch {} return ctx.editor.path; };
+    // the context changes only when another file, or the main file choice, changes
+    let pctxMemo = null;
+    const pctxCached = (path) => {
+      const key = path + '|' + ctx.project.mainFile;
+      if (pctxMemo && pctxMemo.key === key) return pctxMemo.v;
+      const v = pctxFor(path); pctxMemo = { key, v }; return v;
+    };
+    const read = (state) => parse(state.doc.toString(), pctxCached(pathOf(state)));
+    // another .tex file changed (or the files, or the main file): numbers may move, so read again (once typing pauses)
+    let numT = 0;
+    const renumber = () => { for (const v of allViews()) try { v.dispatch({ effects: refresh.of('numbers') }); } catch {} };
+    const numbersMoved = () => { pctxMemo = null; clearTimeout(numT); numT = setTimeout(renumber, 400); };
+    ctx.on('change', (p) => { if (p && p !== ctx.editor.path && /\.(tex|ltx)$/i.test(p)) numbersMoved(); });
+    ctx.on('files', numbersMoved); ctx.on('project', numbersMoved); ctx.on('open', () => { pctxMemo = null; setTimeout(renumber, 0); });   // the new file's own place in the paper
+    // for tests: the numbers the view shows (equations, sections, labels)
+    if (window.texbench) window.texbench.visualNumbers = () => { const P = ctx.editor.view.state.field(field, false)?.p; if (!P) return null;
+      return { eq: P.items.filter(x => x.kind === 'dmath').flatMap(x => (x.rows || []).map(r => r.num).filter(Boolean)), sec: P.info.headings.map(h0 => h0.num).filter(Boolean), refs: Object.fromEntries([...P.info.labels].map(([k, v0]) => [k, v0.num])) }; };
     let pointerDown = false, held = false;
     const downOn = (e) => { if (e.button === 0 && !e.target.closest?.('.vz-edit, .vz-mc')) pointerDown = true; };
     const upOn = () => { if (!pointerDown) return; pointerDown = false; if (held) { held = false; setTimeout(() => { try { ctx.editor.view.dispatch({ effects: refresh.of(null) }); } catch {} }, 0); } };
@@ -2387,7 +2584,7 @@ export default {
         if (!tr.docChanged && !again && pointerDown) { held = true; return v; }
         if (tr.docChanged && !again && plainEdit(tr)) { settleLater(); return { p: mapItems(v.p, tr.changes), deco: v.deco.map(tr.changes), stale: true }; }
         if (!tr.docChanged && !again && v.stale) return { ...v, p: v.p, deco: v.deco };
-        const p = tr.docChanged || v.stale ? read(tr.state) : v.p;
+        const p = tr.docChanged || v.stale || tr.effects.some(e => e.is(refresh) && e.value === 'numbers') ? read(tr.state) : v.p;
         return { p, deco: build(tr.state, p) };
       },
       provide: f => EditorView.decorations.from(f, v => v.deco),
@@ -2508,7 +2705,7 @@ export default {
     let cbars = null;                 // { view, from, top, bottom, mf, tools, preview, ids }
     let visualActive = false;         // the Visual view is on (set where it is switched)
     const parseCache = new WeakMap();
-    const parsed = (doc) => { let p = parseCache.get(doc); if (!p) { p = parse(doc.toString()); parseCache.set(doc, p); } return p; };
+    const parsed = (doc) => { let p = parseCache.get(doc); if (!p) { p = parse(doc.toString(), pctxCached(ctx.editor.path)); parseCache.set(doc, p); } return p; };
     const bodyRange = (st, x) => {
       if (x.kind === 'dmath') { if (x.env) return [x.inner, x.from + st.sliceDoc(x.from, x.to).lastIndexOf('\\end{')]; return [x.from + 2, x.to - 2]; }
       return st.sliceDoc(x.from, x.from + 2) === '\\(' ? [x.from + 2, x.to - 2] : [x.from + 1, x.to - 1];
@@ -2603,8 +2800,8 @@ export default {
       const ids = h('span', { class: 'vz-idchips' });
       const bar = h('span', { class: 'vz-edit-bar vz-cb-bar' },
         h('span', { class: 'vz-split' },
-          btn(ico('copy'), 'Copy: the equation’s maths as LaTeX (▾ for Word, an image, the whole environment or a reference)', () => tools.copyQuick()),
-          btn(ico('chev', 10), 'More ways to copy: LaTeX as in the paper, for Word, as an image, a reference', (b) => tools.copyMenu(b), 'vz-split-dd')),
+          btn(ico('copy'), 'Copy the equation as written (\\[ … \\], $$ … $$, \\begin{…}), without its label (▾ just the maths, Word, an image, a reference)', () => tools.copyQuick()),
+          btn(ico('chev', 10), 'More ways to copy: just the maths, with the label, for Word, as an image, a reference', (b) => tools.copyMenu(b), 'vz-split-dd')),
         btn(ico('dup'), 'Duplicate: a copy right below this equation; its label gets a number', () => { const x = itemNow(); if (x) tools.duplicate(x, false); }),
         btn(ico('cut'), 'Cut: the whole equation, with its \\begin … \\end and label (Ctrl+Z puts it back)', () => { const x = itemNow(); if (x) { closeCodeBar(v); tools.cutEquation(x); } }),
         ...(display ? [h('span', { class: 'vz-bsep' }),
@@ -2621,7 +2818,12 @@ export default {
       const fmt = buildFmtBar(mf, btn, { boxAll: () => { const x = itemNow(); if (x) tools.box(x); } });
       fmt.classList.add('vz-cb-fmt');
       const top = h('div', { class: 'vz-codebar vz-codebar-top' }, preview, h('div', { class: 'vz-cb-head' }, ids, bar));
-      const bottom = h('div', { class: 'vz-codebar vz-codebar-bottom' }, fmt);
+      // the second block (format bar) folds away to a thin line and stays folded (round 12, item 3)
+      const folded = () => ctx.settings.get('cbFold', false);
+      const foldBtn = h('button', { class: 'vz-cb-fold', title: 'Fold the format bar away (it stays folded until you open it again)', 'aria-label': 'Fold the format bar', onMousedown: (e) => { e.preventDefault(); e.stopPropagation(); ctx.settings.set('cbFold', !folded()); setFold(); } });
+      const bottom = h('div', { class: 'vz-codebar vz-codebar-bottom' }, foldBtn, fmt);
+      const setFold = () => { const f = folded(); bottom.classList.toggle('folded', f); foldBtn.textContent = f ? '▸ Format' : '▾'; foldBtn.title = f ? 'Show the format bar again' : 'Fold the format bar away (it stays folded until you open it again)'; };
+      setFold();
       let drawT = 0;
       const draw = () => {
         const x = itemNow(); if (!x) return;
@@ -2665,6 +2867,242 @@ export default {
     });
     ctx.editor.addExtension([codeBarField, codeBarDeco, codeBarPlugin]);
     ctx.onDispose(() => closeCodeBar());
+
+    // ---- actions on hover (round 12, item 12): rest the pointer on a drawn equation and a small bar offers copy, cut,
+    // delete, duplicate, edit, LaTeX, number, label and more, acting at once without opening the equation. One shared bar,
+    // moved to the equation under the pointer. Setting eqHover: 'on' (default) | 'copy' (only the copy button) | 'off'.
+    const hoverMode = () => ctx.settings.get('eqHover', 'on');
+    let hb = null, hbShowT = 0, hbHideT = 0, hbScrollAt = 0;
+    const hbHide = () => { clearTimeout(hbShowT); clearTimeout(hbHideT); if (hb) { hb.bar.remove(); hb.el?.classList.remove('vz-hovered'); hb = null; } };
+    const hbLater = () => { clearTimeout(hbHideT); hbHideT = setTimeout(hbHide, 400); };
+    // rows of an align-like body: offsets of each row's text and of the start of the next row
+    function rowSpans(body) {
+      const out = []; let d = 0, env = 0, last = 0;
+      for (let i = 0; i < body.length; i++) {
+        const c = body[i];
+        if (c === '\\') {
+          if (body.startsWith('\\begin', i)) env++; else if (body.startsWith('\\end', i)) env--;
+          else if (body[i + 1] === '\\' && d === 0 && env === 0) {
+            let j = i + 2; if (body[j] === '*') j++;
+            const o = /^\s*\[[^\]]*\]/.exec(body.slice(j)); if (o) j += o[0].length;
+            out.push({ from: last, to: i, next: j }); last = j; i = j - 1; continue;
+          }
+          i++; continue;
+        }
+        if (c === '{') d++; else if (c === '}') d--;
+      }
+      if (body.slice(last).trim() || !out.length) out.push({ from: last, to: body.length, next: body.length });
+      // the next row starts after the line break that follows \\
+      for (const r of out) { const m = /^[ \t]*\n?/.exec(body.slice(r.next)); r.next += m ? m[0].length : 0; }
+      return out;
+    }
+    function hbRowOps(v, x, k) {
+      const [b0] = bodyRange(v.state, x), body = v.state.sliceDoc(...bodyRange(v.state, x)), rows = rowSpans(body), r = rows[k]; if (!r) return null;
+      const text = () => body.slice(r.from, r.to);
+      const clean = (t) => t.replace(/[ \t]*\\label\{[^}]*\}/g, '').replace(/[ \t]*\\(nonumber|notag)\b/g, '').replace(/%[^\n]*/g, '').trim();
+      const disp = (changes, what) => { v.dispatch({ changes, userEvent: 'input.row' }); ctx.ui.toast(what + ' (Ctrl+Z undoes it).'); hbHide(); };
+      return {
+        n: rows.length,
+        copy: () => { navigator.clipboard.writeText(clean(text())).then(() => ctx.ui.toast(`Copied row ${k + 1}.`), () => ctx.ui.toast('The browser did not allow copying.', 'warn')); },
+        dup: () => { const t = clean(text()); const at = b0 + r.to; disp({ from: at, insert: ' \\\\\n  ' + t.replace(/^\s+/, '') }, `Row ${k + 1} duplicated`); },
+        del: () => {
+          if (rows.length < 2) return deleteWhole(v, x);
+          const ch = k < rows.length - 1 ? { from: b0 + r.from, to: b0 + rows[k + 1].from } : { from: b0 + rows[k - 1].to, to: b0 + r.to };
+          disp(ch, `Row ${k + 1} deleted`);
+        },
+        move: (dir) => { const o = rows[k + dir]; if (!o) return; const a = body.slice(r.from, r.to), c = body.slice(o.from, o.to);
+          disp([{ from: b0 + r.from, to: b0 + r.to, insert: c }, { from: b0 + o.from, to: b0 + o.to, insert: a }].sort((p, q) => p.from - q.from), `Row ${k + 1} moved ${dir < 0 ? 'up' : 'down'}`); },
+        number: () => { const t = text(); if (/\\(nonumber|notag)\b/.test(t)) { const m = /[ \t]*\\(nonumber|notag)\b/.exec(t); disp({ from: b0 + r.from + m.index, to: b0 + r.from + m.index + m[0].length }, `Row ${k + 1} is numbered again`); }
+          else { const end = b0 + r.from + t.replace(/\s+$/, '').length; disp({ from: end, insert: ' \\nonumber' }, `Row ${k + 1} has no number now`); } },
+        numbered: !/\\(nonumber|notag)\b/.test(text()),
+      };
+    }
+    function deleteWhole(v, x) { hbHide(); const t = eqTools(v, cmTarget(v, () => x), () => x, () => null, true); t.deleteEq(x); }
+    function hbShow(v, el, x) {
+      hbHide();
+      if (session || tableSess || !el.isConnected) return;
+      const mode = hoverMode(); if (mode === 'off') return;
+      const ro = v.state.readOnly, display = x.kind === 'dmath';
+      const itemNow = () => (v.state.field(field, false)?.p.items || []).find(y => y.from === x.from && y.kind === x.kind) || null;
+      const tools = eqTools(v, cmTarget(v, itemNow), itemNow, () => null, true);
+      const btn = (icon, title, fn, cls = '') => h('button', { class: cls, title, 'aria-label': title.split(/[(:]/)[0].trim(), onMousedown: (e) => { e.preventDefault(); e.stopPropagation(); fn(e.currentTarget, e); } }, icon);
+      // after an action the editor has the focus, so Ctrl+Z undoes it at once
+      const act = (fn) => (b, e) => { const y = itemNow(); if (!y) return hbHide(); fn(y, b, e); if (!document.querySelector('.menu, .modal, .vz-edit')) try { v.contentDOM.focus({ preventScroll: true }); } catch {} };
+      const label = ((x.body || '').match(/\\label\{([^}]*)\}/) || [])[1];
+      let refs = 0;
+      if (label) for (const f of ctx.project.files().filter(f => /\.tex$/i.test(f))) { const t = f === ctx.editor.path ? v.state.doc.toString() : (ctx.project.read(f) || ''); for (const m of t.matchAll(/\\[a-zA-Z]*ref\*?\s*\{([^}]*)\}/g)) if (m[1].split(',').map(z => z.trim()).includes(label)) refs++; }
+      const starred = () => /\*$/.test(v.state.sliceDoc(x.from, x.from + 40).match(/^\\begin\{([^}]*)\}/)?.[1] || '');
+      const parts = [h('span', { class: 'vz-split' },
+        btn(ico('copy'), 'Copy the equation as written, without its label (▾ more ways)', act(() => tools.copyQuick())),
+        btn(ico('chev', 10), 'More ways to copy: just the maths, with the label, for Word, as an image, a reference', act((y, b) => tools.copyMenu(b)), 'vz-split-dd'))];
+      if (mode === 'on' && !ro) {
+        parts.push(
+          btn(ico('cut'), 'Cut the whole equation (Ctrl+Z puts it back)', act((y) => { hbHide(); tools.cutEquation(y); })),
+          btn(ico('trash'), 'Delete the equation (Ctrl+Z brings it back)', act((y) => { hbHide(); tools.deleteEq(y); })),
+          btn(ico('dup'), 'Duplicate: a copy right below; its label gets a number', act((y) => { hbHide(); tools.duplicate(y, false); })),
+          h('span', { class: 'vz-bsep' }),
+          btn(ico('pen'), 'Edit it here (same as a click)', act((y) => { hbHide(); startEdit(v, y); })),
+          btn(ico('code'), 'Show its LaTeX', act((y) => { hbHide(); v.dispatch({ selection: { anchor: y.kind === 'dmath' ? (y.inner ?? y.from + 2) : y.from + 1 } }); v.focus(); })),
+          btn(ico('expand'), 'Open it in the full editor beside the paper', act((y) => { hbHide(); v.dispatch({ selection: { anchor: y.kind === 'dmath' ? (y.inner ?? y.from + 2) : y.from + 1 } }); ctx.ui.runCommand('equation.side'); })));
+        if (display) parts.push(h('span', { class: 'vz-bsep' }),
+          btn(ico('hash'), starred() ? 'Number it' : 'Remove its number', act((y) => { hbHide(); tools.toggleNumber(y, starred()); })),
+          btn(h('span', { class: 'vz-hb-lab' }, ico('tag'), label ? h('span', { class: 'vz-hb-refs', title: '' }, String(refs)) : null),
+            label ? `Label ${label}, referred to ${refs} time${refs === 1 ? '' : 's'}: click to rename it or copy \\eqref` : 'Add a label, so you can refer to it with \\eqref',
+            act((y, b) => { if (!label) { hbHide(); return tools.editLabel(y, undefined); }
+              ctx.ui.menu(b, [{ label: `Copy \\eqref{${label}}`, onClick: () => { tools.copyText(`\\eqref{${label}}`, 'the reference'); hbHide(); } },
+                { label: 'Rename the label…', hint: refs ? `${refs} reference${refs === 1 ? '' : 's'} follow` : '', onClick: () => { hbHide(); tools.editLabel(y, label); } }]); })));
+        parts.push(btn(ico('more'), 'More: comment it out, steady state, show in the PDF, model check…', act((y, b) => {
+          const extra = [
+            { label: 'Comment out this equation', title: 'Left out of the PDF; the grey bar brings it back', onClick: () => { hbHide(); commentOut(v, { from: v.state.doc.lineAt(y.from).from, to: v.state.doc.lineAt(y.to).to }, 'equation'); } },
+            { label: 'Show it in the PDF', hint: 'Ctrl+J', onClick: () => { hbHide(); v.dispatch({ selection: { anchor: y.kind === 'dmath' ? (y.inner ?? y.from) : y.from + 1 } }); ctx.ui.runCommand('core.showInPdf'); } },
+            ...(y.kind === 'imath' ? [{ label: 'Make it a display equation', onClick: () => { hbHide(); const [a, z] = bodyRange(v.state, y); const t = v.state.sliceDoc(a, z).trim(); v.dispatch({ changes: { from: y.from, to: y.to, insert: `\n\\[\n  ${t}\n\\]\n` }, userEvent: 'input.math' }); } }] : []),
+            '-'];
+          ctx.ui.menu(b, extra.concat([{ label: 'More equation tools…', onClick: () => tools.moreMenu(b) }]));
+        })));
+      }
+      const rowBox = h('span', { class: 'vz-hb-row', hidden: true });
+      const bar = h('div', { class: 'vz-hoverbar vz-edit-bar', role: 'toolbar', 'aria-label': 'Equation actions' }, ...parts, rowBox);
+      bar.addEventListener('mouseenter', () => clearTimeout(hbHideT));
+      bar.addEventListener('mouseleave', hbLater);
+      document.body.append(bar);
+      hb = { bar, el, view: v, x, rowBox, row: -1, tools };
+      el.classList.add('vz-hovered');
+      hbPlace();
+    }
+    function hbPlace() {
+      if (!hb) return;
+      const r = hb.el.getBoundingClientRect(), sr = hb.view.scrollDOM.getBoundingClientRect(), b = hb.bar.getBoundingClientRect();
+      if (r.bottom < sr.top || r.top > sr.bottom) return hbHide();
+      let top = r.top - b.height - 3; if (top < sr.top + 2) top = r.bottom + 3;
+      let left = hb.x.kind === 'dmath' ? r.right - b.width : r.left; left = Math.max(sr.left + 4, Math.min(left, sr.right - b.width - 14));
+      Object.assign(hb.bar.style, { top: top + 'px', left: left + 'px' });
+    }
+    // the row of an align under the pointer: row actions join the bar
+    function hbRow(e) {
+      if (!hb || hoverMode() !== 'on' || hb.view.state.readOnly || hb.x.kind !== 'dmath' || !(hb.x.rows && hb.x.rows.length > 1)) return;
+      const rowsEls = [...hb.el.querySelectorAll('g[data-mml-node="mtr"], g[data-mml-node="mlabeledtr"]')];
+      const g = e.target.closest?.('g[data-mml-node="mtr"], g[data-mml-node="mlabeledtr"]');
+      let k = g ? rowsEls.indexOf(g) : -1;
+      if (k < 0) { const y = e.clientY; k = rowsEls.findIndex(el => { const q = el.getBoundingClientRect(); return y >= q.top - 2 && y <= q.bottom + 2; }); }
+      if (k === hb.row || k < 0) return;
+      hb.row = k;
+      const ops = hbRowOps(hb.view, hb.x, k); if (!ops) return;
+      const v0 = hb.view;
+      const btn = (icon, title, fn) => h('button', { title, 'aria-label': title.split(/[(:]/)[0].trim(), onMousedown: (ev) => { ev.preventDefault(); ev.stopPropagation(); fn(); try { v0.contentDOM.focus({ preventScroll: true }); } catch {} } }, icon);
+      hb.rowBox.hidden = false;
+      hb.rowBox.replaceChildren(h('span', { class: 'vz-bsep' }), h('span', { class: 'vz-hb-rowlab' }, `Row ${k + 1}`),
+        btn(ico('copy'), `Copy row ${k + 1} (its maths, without label)`, ops.copy),
+        btn(ico('dup'), `Duplicate row ${k + 1} below it`, ops.dup),
+        btn(ico('trash'), `Delete row ${k + 1}`, ops.del),
+        btn('↑', `Move row ${k + 1} up`, () => ops.move(-1)),
+        btn('↓', `Move row ${k + 1} down`, () => ops.move(1)),
+        btn(h('span', { class: ops.numbered ? '' : 'vz-hb-off' }, ico('hash')), ops.numbered ? `Row ${k + 1}: no number (\\nonumber)` : `Row ${k + 1}: give it its number back`, ops.number));
+      hbPlace();
+    }
+    const hoverPlugin = ViewPlugin.fromClass(class {
+      constructor(v) {
+        this.v = v;
+        this.over = (e) => {
+          const el = e.target.closest?.('.vz-dmath, .vz-imath'); if (!el || !v.contentDOM.contains(el)) return;
+          if (hb && hb.el === el) { clearTimeout(hbHideT); hbRow(e); return; }
+          if (performance.now() - hbScrollAt < 300 || e.buttons) return;
+          clearTimeout(hbShowT);
+          hbShowT = setTimeout(() => {
+            if (!el.isConnected || !el.matches(':hover')) return;
+            let pos; try { pos = v.posAtDOM(el); } catch { return; }
+            const kind = el.classList.contains('vz-dmath') ? 'dmath' : 'imath';
+            const x = (v.state.field(field, false)?.p.items || []).find(y => y.kind === kind && pos >= y.from && pos <= y.to);
+            if (x) { hbShow(v, el, x); hbRow(e); }
+          }, el.classList.contains('vz-imath') ? 400 : 250);
+        };
+        this.move = (e) => { if (hb && hb.el.contains(e.target)) hbRow(e); };
+        this.out = (e) => { const to = e.relatedTarget; if (hb && (hb.el.contains(to) || hb.bar.contains(to))) return; clearTimeout(hbShowT); if (hb) hbLater(); };
+        this.scroll = () => { hbScrollAt = performance.now(); clearTimeout(hbShowT); if (hb && hb.view === v) hbHide(); };
+        this.key = () => { if (hb) hbHide(); clearTimeout(hbShowT); };
+        v.contentDOM.addEventListener('mouseover', this.over); v.contentDOM.addEventListener('mousemove', this.move); v.contentDOM.addEventListener('mouseout', this.out);
+        v.scrollDOM.addEventListener('scroll', this.scroll, { passive: true }); v.contentDOM.addEventListener('keydown', this.key);
+        v.contentDOM.addEventListener('mousedown', this.key);
+      }
+      update(u) { if (u.docChanged && hb && hb.view === u.view) hbHide(); }
+      destroy() { const v = this.v; v.contentDOM.removeEventListener('mouseover', this.over); v.contentDOM.removeEventListener('mousemove', this.move); v.contentDOM.removeEventListener('mouseout', this.out); v.scrollDOM.removeEventListener('scroll', this.scroll); v.contentDOM.removeEventListener('keydown', this.key); v.contentDOM.removeEventListener('mousedown', this.key); if (hb && hb.view === v) hbHide(); }
+    });
+    ctx.editor.addExtension(hoverPlugin);
+    ctx.onDispose(hbHide);
+
+    // ---- commenting out (round 12, item 10): from the cursor to the end of the paper, a section, a paragraph, an
+    // equation …, wrapped in \iffalse … \fi marker lines (lib/comment-out.js); "Bring it back" removes the two lines
+    const otherTexts = (v) => ctx.project.files().filter(f => /\.tex$/i.test(f) && f !== ctx.editor.path).map(f => ctx.project.read(f) || '');
+    function commentOut(v, r, what) {
+      if (!v || roNote(v)) return false;
+      const text = v.state.doc.toString(), sn = CO.snap(text, r.from, r.to + 1);
+      if (CO.regions(text).some(x => sn.from < x.to && sn.to > x.from)) { ctx.ui.toast('That part is already (partly) commented out: bring it back first.', 'warn'); return false; }
+      const changes = CO.wrapChanges(text, sn), lines = text.slice(sn.from, sn.to).split('\n').length;
+      v.dispatch({ changes, userEvent: 'input.comment', selection: { anchor: Math.max(0, sn.from - 1) } });   // just before it, so the grey bar shows
+      const refs = CO.refsInto(text, sn, otherTexts(v));
+      ctx.ui.toast(`Commented out ${what} (${lines} line${lines === 1 ? '' : 's'}); it is left out of the PDF.` +
+        (refs.count ? ` ${refs.count} reference${refs.count === 1 ? '' : 's'} elsewhere point${refs.count === 1 ? 's' : ''} into it (${[...new Set(refs.where)].slice(0, 4).join(', ')}) and will show ??.` : '') +
+        ' Ctrl+Z undoes it; “Bring it back” on the grey bar removes it later.', refs.count ? 'warn' : '', 7000);
+      return true;
+    }
+    function bringBack(v, pos) {
+      if (!v || roNote(v)) return false;
+      const ch = CO.unwrapChanges(v.state.doc.toString(), pos);
+      if (!ch) { ctx.ui.toast('The cursor is not in a part commented out by StochaTeX.'); return false; }
+      v.dispatch({ changes: ch, userEvent: 'input.comment' }); try { v.contentDOM.focus({ preventScroll: true }); } catch {} ctx.ui.toast('Brought back: it is in the PDF again.'); return true;
+    }
+    const sel = (v) => ({ from: v.state.selection.main.from, to: v.state.selection.main.to });
+    const scoped = (scope, what, opts) => () => {
+      const v = view(); if (!v) return false;
+      const r = CO.rangeFor(v.state.doc.toString(), scope, sel(v), opts);
+      if (!r) { ctx.ui.toast(scope === 'selection' ? 'Select the text to comment out first.' : scope === 'section' || scope === 'subsection' ? `The cursor is not in a ${scope}.` : scope === 'env' ? 'The cursor is not in an equation, table, figure or list.' : 'Nothing to comment out there.'); return false; }
+      return commentOut(v, r, what);
+    };
+    const keepBib = () => ctx.settings.get('commentKeepBib', true);
+    ctx.ui.addCommand({ id: 'comment.toEnd', name: 'Comment out from here to the end of the paper', run: () => scoped('end', 'everything from here to the end', { keepBib: keepBib(), keepAppendix: ctx.settings.get('commentKeepAppendix', false) })() });
+    ctx.ui.addCommand({ id: 'comment.above', name: 'Comment out everything above the cursor', run: scoped('above', 'everything above') });
+    ctx.ui.addCommand({ id: 'comment.section', name: 'Comment out this section', run: scoped('section', 'this section') });
+    ctx.ui.addCommand({ id: 'comment.subsection', name: 'Comment out this subsection', run: scoped('subsection', 'this subsection') });
+    ctx.ui.addCommand({ id: 'comment.paragraph', name: 'Comment out this paragraph', run: scoped('paragraph', 'this paragraph') });
+    ctx.ui.addCommand({ id: 'comment.env', name: 'Comment out this equation, table, figure or list', run: scoped('env', 'it') });
+    ctx.ui.addCommand({ id: 'comment.selection', name: 'Comment out the selection (as \\iffalse … \\fi)', run: scoped('selection', 'the selection') });
+    ctx.ui.addCommand({ id: 'comment.back', name: 'Bring back the commented-out part at the cursor', run: () => bringBack(view(), view()?.state.selection.main.head ?? 0) });
+    ctx.ui.addCommand({ id: 'comment.keepBib', get name() { return (keepBib() ? '✓ ' : '') + 'Comment out to the end: keep the reference list'; }, run: () => { ctx.settings.set('commentKeepBib', !keepBib()); ctx.ui.toast(keepBib() ? 'The reference list stays in the PDF.' : 'The reference list is commented out too.'); } });
+    // every commented-out part, in all .tex files
+    function allCommented() {
+      const out = [];
+      for (const f of ctx.project.files().filter(f => /\.tex$/i.test(f))) {
+        const t = f === ctx.editor.path ? view().state.doc.toString() : (ctx.project.read(f) || '');
+        for (const r of CO.regions(t)) out.push({ file: f, line: t.slice(0, r.from).split('\n').length, lines: r.lines, ours: true, first: (t.slice(r.innerFrom, r.innerTo).split('\n').find(l => l.trim()) || '').trim().slice(0, 70) });
+        for (const m of t.matchAll(/^[ \t]*\\begin\{comment\}/gm)) out.push({ file: f, line: t.slice(0, m.index).split('\n').length, lines: null, ours: false, first: '\\begin{comment}' });
+      }
+      return out;
+    }
+    ctx.ui.addCommand({ id: 'comment.list', name: 'All commented-out parts (in every file)…', run: (anchor) => {
+      const list = allCommented();
+      if (!list.length) return ctx.ui.toast('Nothing is commented out with \\iffalse markers or \\begin{comment}.');
+      ctx.ui.menu(anchor instanceof Element ? anchor : (document.getElementById('stateChip') || document.body), [{ heading: `${list.length} commented-out part${list.length === 1 ? '' : 's'} (not in the PDF)` },
+        ...list.map(x => ({ label: `${x.file}:${x.line}` + (x.lines != null ? ` · ${x.lines} line${x.lines === 1 ? '' : 's'}` : ''), hint: x.first, onClick: () => ctx.goto(x.file, x.line + 1) }))]);
+    } });
+    // compile only up to here / only this section: a one-off PDF from a changed copy; the source is not touched
+    function partialCompile(scope) {
+      const v = view(); if (!v || !ctx.compile.runWith) return false;
+      const text = v.state.doc.toString(), path = ctx.editor.path;
+      const main = ctx.project.mainFile;
+      if (main && path !== main) { ctx.ui.toast(`This works in the main file (${main}). Open it, or make this file the main file.`); return false; }
+      let r, label;
+      if (scope === 'end') { const after = Math.min(text.length, CO.paraEnd(text, v.state.selection.main.head) + 1); r = CO.rangeFor(text, 'end', { from: after, to: after }, { keepBib: true }); label = 'up to line ' + v.state.doc.lineAt(Math.max(0, after - 1)).number; }
+      else { const s0 = CO.rangeFor(text, 'section', sel(v)); if (!s0) { ctx.ui.toast('The cursor is not in a section.'); return false; }
+        const head = (text.slice(s0.from).match(/\\section\*?\s*\{([^}]*)\}/) || [])[1] || 'this section'; label = 'only ' + head;
+        const out = []; const body = /\\begin\s*\{document\}[^\n]*\n/.exec(text); const start = body ? body.index + body[0].length : 0, end = CO.endOfPaper(text, start, { keepBib: true });
+        if (s0.from > start) out.push({ from: start, to: s0.from - 1 }); if (s0.to + 1 < end) out.push({ from: s0.to + 1, to: end - 1 });
+        let t2 = text; for (const q of out.sort((a, b) => b.from - a.from)) { if (!t2.slice(q.from, q.to).trim()) continue; for (const c of CO.wrapChanges(t2, CO.snap(t2, q.from, q.to)).sort((a, b) => b.from - a.from)) t2 = t2.slice(0, c.from) + c.insert + t2.slice(c.from); }
+        ctx.compile.runWith({ [path]: t2 }, label); ctx.ui.toast(`Compiling ${label} (a one-off PDF; your text is unchanged).`); return true; }
+      if (!r) { ctx.ui.toast('Nothing comes after the cursor: compile as usual.'); return false; }
+      let t2 = text; for (const c of CO.wrapChanges(text, r).sort((a, b) => b.from - a.from)) t2 = t2.slice(0, c.from) + c.insert + t2.slice(c.from);
+      ctx.compile.runWith({ [path]: t2 }, label); ctx.ui.toast(`Compiling ${label} (a one-off PDF; your text is unchanged).`); return true;
+    }
+    ctx.ui.addCommand({ id: 'compile.upToHere', name: 'Compile only up to here (a one-off PDF)', run: () => partialCompile('end') });
+    ctx.ui.addCommand({ id: 'compile.thisSection', name: 'Compile only this section (a one-off PDF)', run: () => partialCompile('section') });
     ctx.editor.addExtension(flashField);
     // in the source: Ctrl+click (⌘+click) on \ref{…}, \eqref{…} or \cite{…} goes to the label or the reference; F12 does the same at the cursor
     const refAt = (view, pos) => {
@@ -2702,10 +3140,12 @@ export default {
         // keep the same text at the same height when the view changes (heights differ a lot between views)
         let keep = null; try { if (extKey !== null && view().scrollDOM.scrollTop > 0) keep = VP.capture(view()); } catch {}
         extKey = key; offExt && offExt();
-        offExt = ctx.editor.addExtension([active ? [editField, hiddenField, field, previewField, ctx.cm.Prec.high(ctx.cm.keymap.of([{ key: 'Escape', run: (v) => !v.state.field(editField, false) && backToVisual(v) }])), EditorView.editorAttributes.of({ class: 'cm-typeset' + (layers.page ? ' cm-page' + (layout === 'web' ? ' cm-web' : '') : '') })] : [], brk ? breaksField : []]);
+        offExt = ctx.editor.addExtension([active ? [editField, hiddenField, field, previewField, ctx.cm.Prec.high(ctx.cm.keymap.of([{ key: 'Escape', run: (v) => !v.state.field(editField, false) && backToVisual(v) }, { key: 'ArrowRight', run: (v) => enterMath(v, 1) }, { key: 'ArrowLeft', run: (v) => enterMath(v, -1) }])), EditorView.editorAttributes.of({ class: 'cm-typeset' + (layers.page ? ' cm-page' + (layout === 'web' ? ' cm-web' : '') : '') })] : [], brk ? breaksField : []]);
         if (keep) requestAnimationFrame(() => VP.restore(view(), keep, { cursor: false, scrollIntoView: EditorView.scrollIntoView }));
       } else poke();
       if (brk) measure();
+      // the equation editor is loaded in the background, so the first click edits at once (round 12)
+      if (active && clickEdits()) (window.requestIdleCallback || setTimeout)(() => loadMathLive().catch(() => {}), { timeout: 3000 });
       sw.setAttribute('aria-checked', String(on)); sw.classList.toggle('on', on);
       if (panel) renderPanel();
       if (active && layers.math && !ready) loadMathJax().then(() => { ready = true; poke(); }).catch((e) => ctx.ui.toast('Equations cannot be drawn: ' + e.message, 'err'));
@@ -2911,6 +3351,22 @@ export default {
 .vz-idchip.nolab, .vz-idchip.zero { opacity: .75; }
 .vz-idchip.mc-in { color: #1f7a3f; border-color: color-mix(in srgb, #1f7a3f 40%, var(--line)); }
 .vz-idchip.mc-part { color: #a06a12; }
+.vz-cblock-back { margin-left: 10px; font: 12px var(--sans, sans-serif); padding: 1px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); color: var(--accent); cursor: pointer; } .vz-cblock-back:hover { background: var(--accent-soft); }
+.vz-edit.vz-quiet { padding-top: 0 !important; }
+.vz-edit.vz-quiet math-field { border-color: transparent; box-shadow: none; background: transparent; padding-top: 0; padding-bottom: 0; }
+.vz-edit.vz-quiet:not(.vz-edit-i) math-field::part(content) { justify-content: center; text-align: center; }
+.vz-edit.vz-quiet:not(.vz-edit-i) math-field::part(container) { justify-content: center; }
+.vz-edit.vz-quiet > .vz-edit-head { position: absolute; bottom: 100%; right: 0; z-index: 5; }
+.vz-edit.vz-quiet > .vz-edit-head, .vz-edit.vz-quiet .vz-fmt-bar, .vz-edit.vz-quiet > .vz-edit-bar { transition: opacity .15s; }
+.vz-edit.vz-quiet:not(:hover):not(.vz-has-sel) > .vz-edit-head, .vz-edit.vz-quiet:not(:hover):not(.vz-has-sel) .vz-fmt-bar, .vz-edit.vz-quiet:not(:hover):not(.vz-has-sel) > .vz-edit-bar { opacity: 0; pointer-events: none; }
+.vz-codebar-bottom { position: relative; } .vz-cb-fold { position: absolute; right: 2px; top: 2px; z-index: 2; border: 0; background: transparent; color: var(--muted); font: 11px var(--sans, sans-serif); cursor: pointer; padding: 0 4px; border-radius: 4px; } .vz-cb-fold:hover { background: var(--accent-soft); color: var(--accent); }
+.vz-codebar-bottom.folded > :not(.vz-cb-fold) { display: none; } .vz-codebar-bottom.folded { min-height: 18px; } .vz-codebar-bottom.folded > .vz-cb-fold { right: auto; left: 2px; }
+.vz-hoverbar { position: fixed; z-index: 900; display: flex; align-items: center; flex-wrap: nowrap; animation: vzhb .12s ease-out; }
+@keyframes vzhb { from { opacity: 0; transform: translateY(2px); } }
+.vz-hb-lab { display: inline-flex; align-items: center; gap: 1px; } .vz-hb-refs { font: 600 10px var(--sans, sans-serif); color: var(--muted); }
+.vz-hb-row { display: inline-flex; align-items: center; gap: 2px; } .vz-hb-row[hidden] { display: none; }
+.vz-hb-rowlab { font: 11px var(--sans, sans-serif); color: var(--muted); padding: 0 3px; white-space: nowrap; } .vz-hb-off { opacity: .45; }
+.vz-dmath.vz-hovered, .vz-imath.vz-hovered { background: color-mix(in srgb, var(--accent-soft) 70%, transparent); border-radius: 4px; }
 .vz-edit-bar, .vz-fmt-bar { gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); box-shadow: 0 2px 8px rgb(0 0 0 / 8%); }
 .vz-edit-bar button, .vz-fmt-bar button { display: inline-flex; align-items: center; justify-content: center; min-width: 24px; height: 22px; padding: 0 4px; border: 0; border-radius: 5px; background: transparent; color: var(--muted); cursor: pointer; }
 .vz-edit-bar button:hover, .vz-fmt-bar button:hover { background: var(--accent-soft, #e8eefc); color: var(--ink); }

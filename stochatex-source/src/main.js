@@ -411,7 +411,7 @@ function showPanel(id, toggle = false) {
 // ---------------------------------------------------------------- app object
 const app = {
   name: APP_NAME, version: VERSION, editor, project: projectApi, ui, events, pdf,
-  compile: () => runCompile(), get lastResult() { return lastResult; },
+  compile: () => runCompile(), compileWith, get partialPdf() { return partialPdf; }, get lastResult() { return lastResult; },
   // page starts in a file from the last compile, with the length of that file's text when it was compiled
   pageStarts: (file) => sync && lastResult?.sizes ? { lines: pageStarts(sync, file), size: lastResult.sizes[file] } : null,
   goto, setProblems(source, list) { problems.set(source, list); if (!list.length) problems.delete(source); renderProblems(); },
@@ -498,15 +498,20 @@ function scheduleCompile(delay) {
   compileTimer = setTimeout(runCompile, delay ?? prefs.get('delay', 900));
 }
 let onceMain = null, mainUiT = 0;      // "Compile this file once": the next compile uses this file as main
+let onceFiles = null, partialPdf = null;
+function compileWith(files, label) { onceFiles = { files, label }; return runCompile(); }
 async function runCompile() {
   clearTimeout(compileTimer);
   if (!project) return;
   if (compiling) { dirty = true; return; }
   const main = onceMain && project.files[onceMain] ? onceMain : mainFile(); onceMain = null;
+  // a one-off compile of changed text (round 12: "Compile only up to here"): the source is not touched
+  const over = onceFiles; onceFiles = null;
   if (!main) { setStatus('No .tex file to compile', 'warn'); return; }
   compiling = true; dirty = false;
   setStatus('Compiling…', 'busy');
   const files = new Map(Object.entries(project.files).map(([p, f]) => [p, f.t != null ? f.t : f.b]));
+  if (over) for (const [p, t] of Object.entries(over.files)) files.set(p, t);
   // the result belongs to this project and this text: if another project is open by the time it comes back, it
   // is thrown away (no errors, PDF, automatic fixes or folder output from the wrong project)
   const proj = project, req = ++compileReq;
@@ -531,10 +536,12 @@ async function runCompile() {
   if (r.success && r.pdf) {
     try { await pdf.load(r.pdf); $('pdfEmpty').hidden = true; } catch (e) { console.error(e); }
     if (project !== proj) { pdf.clear(); $('pdfEmpty').hidden = false; if (project) runCompile(); return; }
-    lastOk = { files, at: Date.now(), proj };
+    // a partial PDF is never "up to date": the out-of-date bar offers to compile it all
+    lastOk = { files: over ? new Map([...files].map(([p, v]) => [p, typeof v === 'string' ? v + '\u0000partial' : v])) : files, at: Date.now(), proj };
+    partialPdf = over ? over.label : null;
     sendPdfToTab(); writePdfToFolder(r.pdf);
     sync = r.syncTexData ? parseSyncTeX(r.syncTexData) : null;
-    setStatus(`Compiled in ${(r.ms / 1000).toFixed(1)} s` + (errs ? ` · ${errs} error${errs > 1 ? 's' : ''}` : warns ? ` · ${warns} warning${warns > 1 ? 's' : ''}` : ''), errs ? 'err' : 'ok');
+    setStatus((partialPdf ? `Partial PDF (${partialPdf}) · ` : '') + `Compiled in ${(r.ms / 1000).toFixed(1)} s` + (errs ? ` · ${errs} error${errs > 1 ? 's' : ''}` : warns ? ` · ${warns} warning${warns > 1 ? 's' : ''}` : ''), errs ? 'err' : 'ok');
   } else {
     setStatus(`${errs || 1} error${errs > 1 ? 's' : ''} — PDF not updated`, 'err');
     if (!pdf.pageCount) showBottom('problems');
@@ -564,6 +571,8 @@ function freshness() {
   if (lastFailed) {
     msg = `PDF not updated: the last compile failed. It shows the version from ${at}.`; kind = 'err';
     act = lastFailed.line ? ['Go to the error', () => goto(lastFailed.file, lastFailed.line)] : ['Show problems', () => showBottom('problems')];
+  } else if (partialPdf && !compiling) {
+    msg = `Partial PDF: ${partialPdf} (${at}).`; kind = 'warn'; act = ['Compile all', () => runCompile()];
   } else if (stale) {
     msg = compiling ? 'Updating the PDF…' : `Preview is out of date: the text changed since ${at}.`; kind = 'warn';
     if (!compiling) act = ['Compile now', () => runCompile()];
@@ -977,31 +986,121 @@ function folderMenu() {
 addEventListener('focus', () => { if (folder.dir && folder.ok) folderPull(); });
 
 // ---------------------------------------------------------------- features dialog (modules + settings)
-function featuresDialog() {
-  modal({ title: 'Features and settings', wide: true, body(el) {
+// Settings in tabs (round 12, item 1): Editor / Equations / Compiling / Appearance / Storage / Features / About.
+// Settings of a module are stored as m:<module id>:<key> (what ctx.settings reads).
+function featuresDialog(tab0) {
+  const mp = (mod, k, d) => prefs.get(`m:${mod}:${k}`, d), ms = (mod, k, v) => prefs.set(`m:${mod}:${k}`, v);
+  const run = (id) => commands.get(id)?.run();
+  const TABS = [['editor', 'Editor'], ['equations', 'Equations'], ['compile', 'Compiling'], ['appearance', 'Appearance'], ['storage', 'Storage'], ['features', 'Features'], ['about', 'About']];
+  let tab = TABS.some(t => t[0] === tab0) ? tab0 : prefs.get('setTab', 'editor');
+  modal({ title: 'Settings', wide: true, body(el) {
+    const sw = (checked, title, desc, on) => h('label', { class: 'feat' }, h('input', { type: 'checkbox', role: 'switch', checked, onChange: (e) => on(e.target.checked) }), h('span', { class: 'feat-text' }, h('strong', {}, title), desc ? h('span', { class: 'muted' }, desc) : null));
+    const sel = (label, value, opts, on, desc) => h('div', { class: 'set-row' }, h('label', { class: 'field row' }, label, h('select', { onChange: (e) => on(e.target.value) }, opts.map(([v, t]) => h('option', { value: v, selected: String(value) === String(v) }, t)))), desc ? h('p', { class: 'muted small' }, desc) : null);
+    const sec = (title, ...kids) => h('section', { class: 'feat-cat' }, title ? h('h3', {}, title) : null, ...kids);
+    const btn = (label, fn, title) => h('button', { onClick: fn, title: title || '' }, label);
+    const pane = {
+      editor: () => [
+        sec('Text', sel('Editor text size', prefs.get('size', 14), [12, 13, 14, 15, 16, 18, 20].map(v => [v, v + ' px']), (v) => { prefs.set('size', +v); applyPrefs(); }),
+          sw(prefs.get('wrap', true), 'Wrap long lines', 'Long lines continue on the next line instead of scrolling sideways.', (v) => { prefs.set('wrap', v); applyPrefs(); })),
+        sec('Writing', h('p', { class: 'muted' }, 'Focus mode hides the side bar, the bars and the status line, so only the paper is left (Ctrl+Alt+F switches it on and off).'),
+          h('div', { class: 'row' }, btn(document.body.classList.contains('focus-mode') ? 'Leave focus mode' : 'Focus mode', () => { toggleFocus(); draw(); }), btn('Keyboard shortcuts…', () => shortcutSheet()))),
+        sec('Commenting out', sw(mp('visual-mode', 'commentKeepBib', true), 'Keep the reference list', '“Comment out from here to the end” (Ctrl+Shift+/) stops before \\bibliography, so the PDF keeps its references.', (v) => ms('visual-mode', 'commentKeepBib', v)),
+          sw(mp('visual-mode', 'commentKeepAppendix', false), 'Keep the appendix', 'It also stops before \\appendix.', (v) => ms('visual-mode', 'commentKeepAppendix', v))),
+      ],
+      equations: () => [
+        sec('Editing an equation on the page',
+          sw(mp('visual-mode', 'eqQuiet', true), 'Edit equations like text', 'No frame around an equation you edit; its bars show only while the pointer is on it or part of it is selected. The cursor goes where you click.', (v) => ms('visual-mode', 'eqQuiet', v)),
+          sel('Actions when the pointer rests on an equation', mp('visual-mode', 'eqHover', 'on'), [['on', 'All (copy, cut, delete, duplicate, number, label …)'], ['copy', 'Only the copy button'], ['off', 'None']], (v) => ms('visual-mode', 'eqHover', v)),
+          sel('The copy button copies', mp('visual-mode', 'copyIcon', 'written'), [['written', 'The equation as written (\\[ … \\], $$ … $$, \\begin{…}), without its label'], ['maths', 'Just the maths']], (v) => ms('visual-mode', 'copyIcon', v)),
+          sw(mp('visual-mode', 'cbFold', false), 'Fold the format bar under an equation’s LaTeX', 'In the LaTeX view, the second block of buttons under an equation starts folded.', (v) => ms('visual-mode', 'cbFold', v))),
+        sec('Typing shortcuts in equations',
+          sel('Letters that turn into symbols', prefs.get('mathShortcuts', 'greek'), [['greek', 'Greek letters and functions only (alpha → α, sin, log …)'], ['all', 'All of MathLive’s (also or → ∨, in → ∈, dt → d t …)'], ['off', 'None']], (v) => prefs.set('mathShortcuts', v),
+            'Takes effect the next time you open an equation. Inside \\text{…} nothing turns into a symbol.'),
+          h('label', { class: 'field' }, 'Switch these off (separated by spaces)', h('input', { type: 'text', value: (prefs.get('mathShortcutsOff', []) || []).join(' '), placeholder: 'e.g. pi eta', onChange: (e) => prefs.set('mathShortcutsOff', e.target.value.split(/[\s,]+/).filter(Boolean)) })),
+          h('label', { class: 'field' }, 'Your own (typed = LaTeX, one per line)', h('textarea', { rows: 3, placeholder: 'pp = \\pi_t\nEt = \\mathbb{E}_t', onChange: (e) => { const o = {}; for (const l of e.target.value.split('\n')) { const m = /^\s*([^=\s]+)\s*=\s*(.+?)\s*$/.exec(l); if (m) o[m[1]] = m[2]; } prefs.set('mathShortcutsAdd', o); } }, Object.entries(prefs.get('mathShortcutsAdd', {}) || {}).map(([k, v]) => `${k} = ${v}`).join('\n')))),
+      ],
+      compile: () => [
+        sec('Compiling', sw(prefs.get('auto', true), 'Compile as you type', 'The PDF updates a moment after you stop typing.', (v) => { prefs.set('auto', v); $('auto').checked = v; }),
+          sel('Wait before compiling', prefs.get('delay', 900), [400, 900, 1500, 3000].map(v => [v, (v / 1000) + ' s']), (v) => prefs.set('delay', +v))),
+        sec('This project', sel('TeX engine', project?.engine || 'pdflatex', [['pdflatex', 'pdfLaTeX'], ['xelatex', 'XeLaTeX'], ['auto', 'Choose automatically']], (v) => { project.engine = v; save(); scheduleCompile(0); }),
+          h('p', { class: 'muted small' }, `The PDF is made from ${mainFile() || '(no .tex file yet)'}. Change it from the chip beside Compile.`)),
+      ],
+      appearance: () => [
+        sec('Theme', h('div', { class: 'row' }, btn('Light / dark', () => run('theme.toggle')), btn('Follow the system', () => run('theme.system'))),
+          h('p', { class: 'muted small' }, 'Brightness and dimming the PDF: the Appearance button (sun) in the side bar.')),
+        sec('Layout', h('div', { class: 'row' }, btn(document.body.classList.contains('focus-mode') ? 'Leave focus mode' : 'Focus mode', () => { toggleFocus(); draw(); }), btn('Split screen', () => run('view.split')))),
+      ],
+      storage: () => [
+        sec('Your work', h('p', { class: 'muted' }, 'Projects are kept in this browser (nothing is sent anywhere). Download a .zip now and then, or link the project to a folder on this computer, so a cleared browser cannot lose it.'),
+          h('div', { class: 'row' }, btn('Download the project (.zip)', () => run('core.zip')), btn('Version history…', () => run('project.history')))),
+        sec('Downloaded TeX packages', h('p', { class: 'muted' }, 'Packages are fetched the first time a paper needs them, and kept for next time.'),
+          btn('Clear downloaded TeX packages', async () => { await clearEngineCache(); toast('Cleared downloaded TeX packages. They will be fetched again when needed.'); })),
+      ],
+      features: () => {
+        const list = modules.list(), cats = [...new Set(list.map(m => m.category))].sort((a, b) => (a === 'Other') - (b === 'Other') || a.localeCompare(b));
+        return [h('p', { class: 'muted' }, 'Each feature is a separate module. Switch off what you do not use; switched-off modules do nothing and cost nothing.'),
+          ...cats.map(c => h('section', { class: 'feat-cat' }, h('h3', {}, c), list.filter(m => m.category === c).sort((a, b) => a.name.localeCompare(b.name)).map(m => h('label', { class: 'feat' },
+            h('input', { type: 'checkbox', role: 'switch', checked: m.enabled, onChange: (e) => { e.target.checked ? modules.enable(m.id) : modules.disable(m.id); draw(); } }),
+            h('span', { class: 'feat-text' }, h('strong', {}, m.name), m.source === 'user' ? h('span', { class: 'tag' }, 'added by you') : null, h('span', { class: 'muted' }, m.description), m.error ? h('span', { class: 'errtext' }, 'Failed to start: ' + m.error) : null),
+            m.source === 'user' ? h('button', { class: 'small', onClick: async (e) => { e.preventDefault(); await modules.removeUser(m.id); draw(); } }, 'Remove') : null)))),
+          h('section', { class: 'feat-cat' }, h('h3', {}, 'Add your own'),
+            h('p', { class: 'muted' }, 'A module is one JavaScript file. Add it here to keep it in this browser, or put it in the modules folder of the site and list it in modules/index.json to make it permanent. ', h('a', { href: 'MODULES.txt', target: '_blank', rel: 'noopener' }, 'How to write one')),
+            h('button', { onClick: async () => { const [f] = await pickFiles('.js,.mjs', false); if (!f) return; const mod = await modules.addUser(f.name, await f.text()); if (mod) { toast(`Added “${mod.name || mod.id}”.`); draw(); } } }, 'Add a module file…'))];
+      },
+      about: () => [h('div', { class: 'about' }, h('img', { src: 'logo.svg', alt: '', width: 40, height: 40 }),
+        h('div', {}, h('div', { class: 'wordmark' }, 'Stocha', 'T', h('span', { class: 'e' }, 'E'), 'X', h('span', { class: 'ver' }, VERSION)),
+          h('p', { class: 'muted small' }, 'Independent project; not affiliated with or endorsed by Overleaf, the Dynare team or any other LaTeX service. ', h('a', { href: 'LICENSES.txt', target: '_blank', rel: 'noopener' }, 'Open-source licences'))))],
+    };
     const draw = () => {
-      const list = modules.list(), cats = [...new Set(list.map(m => m.category))].sort((a, b) => (a === 'Other') - (b === 'Other') || a.localeCompare(b));
-      el.replaceChildren(
-        h('p', { class: 'muted' }, 'Each feature is a separate module. Switch off what you do not use; switched-off modules do nothing and cost nothing.'),
-        ...cats.map(c => h('section', { class: 'feat-cat' }, h('h3', {}, c), list.filter(m => m.category === c).sort((a, b) => a.name.localeCompare(b.name)).map(m => h('label', { class: 'feat' },
-          h('input', { type: 'checkbox', role: 'switch', checked: m.enabled, onChange: (e) => { e.target.checked ? modules.enable(m.id) : modules.disable(m.id); draw(); } }),
-          h('span', { class: 'feat-text' }, h('strong', {}, m.name), m.source === 'user' ? h('span', { class: 'tag' }, 'added by you') : null, h('span', { class: 'muted' }, m.description), m.error ? h('span', { class: 'errtext' }, 'Failed to start: ' + m.error) : null),
-          m.source === 'user' ? h('button', { class: 'small', onClick: async (e) => { e.preventDefault(); await modules.removeUser(m.id); draw(); } }, 'Remove') : null)))),
-        h('section', { class: 'feat-cat' }, h('h3', {}, 'Add your own'),
-          h('p', { class: 'muted' }, 'A module is one JavaScript file. Add it here to keep it in this browser, or put it in the modules folder of the site and list it in modules/index.json to make it permanent. ', h('a', { href: 'MODULES.txt', target: '_blank', rel: 'noopener' }, 'How to write a module')),
-          h('button', { onClick: async () => { const [f] = await pickFiles('.js,.mjs', false); if (!f) return; const mod = await modules.addUser(f.name, await f.text()); if (mod) { toast(`Added “${mod.name || mod.id}”.`); draw(); } } }, 'Add a module file…')),
-        h('section', { class: 'feat-cat' }, h('h3', {}, 'Settings'),
-          h('label', { class: 'feat' }, h('input', { type: 'checkbox', role: 'switch', checked: prefs.get('auto', true), onChange: (e) => { prefs.set('auto', e.target.checked); $('auto').checked = e.target.checked; } }), h('span', { class: 'feat-text' }, h('strong', {}, 'Compile automatically'), h('span', { class: 'muted' }, 'Recompile shortly after you stop typing.'))),
-          h('label', { class: 'field row' }, 'Wait before compiling', h('select', { onChange: (e) => prefs.set('delay', +e.target.value) }, [400, 900, 1500, 3000].map(v => h('option', { value: v, selected: prefs.get('delay', 900) === v }, (v / 1000) + ' s')))),
-          h('label', { class: 'field row' }, 'TeX engine for this project', h('select', { onChange: (e) => { project.engine = e.target.value; save(); scheduleCompile(0); } }, [['pdflatex', 'pdfLaTeX'], ['xelatex', 'XeLaTeX'], ['auto', 'Choose automatically']].map(([v, l]) => h('option', { value: v, selected: (project.engine || 'pdflatex') === v }, l)))),
-          h('label', { class: 'field row' }, 'Editor text size', h('select', { onChange: (e) => { prefs.set('size', +e.target.value); applyPrefs(); } }, [12, 13, 14, 15, 16, 18, 20].map(v => h('option', { value: v, selected: prefs.get('size', 14) === v }, v + ' px')))),
-          h('label', { class: 'feat' }, h('input', { type: 'checkbox', role: 'switch', checked: prefs.get('wrap', true), onChange: (e) => { prefs.set('wrap', e.target.checked); applyPrefs(); } }), h('span', { class: 'feat-text' }, h('strong', {}, 'Wrap long lines'))),
-          h('button', { onClick: async () => { await clearEngineCache(); toast('Cleared downloaded TeX packages. They will be fetched again when needed.'); } }, 'Clear downloaded TeX packages')),
-        h('div', { class: 'about' }, h('img', { src: 'logo.svg', alt: '', width: 40, height: 40 }),
-          h('div', {}, h('div', { class: 'wordmark' }, 'Stocha', 'T', h('span', { class: 'e' }, 'E'), 'X', h('span', { class: 'ver' }, VERSION)),
-            h('p', { class: 'muted small' }, 'Independent project; not affiliated with or endorsed by Overleaf, the Dynare team or any other LaTeX service. ', h('a', { href: 'LICENSES.txt', target: '_blank', rel: 'noopener' }, 'Open-source licences')))));
+      const tabs = h('div', { class: 'set-tabs', role: 'tablist' }, TABS.map(([id, label]) => h('button', { role: 'tab', class: 'set-tab' + (id === tab ? ' on' : ''), 'aria-selected': String(id === tab), onClick: () => { tab = id; prefs.set('setTab', id); draw(); } }, label)));
+      el.replaceChildren(h('div', { class: 'set-wrap' }, tabs, h('div', { class: 'set-body', role: 'tabpanel' }, ...pane[tab]())));
     };
     draw();
+  }, buttons: [{ label: 'Done', primary: true }] });
+}
+// ---------------------------------------------------------------- focus mode (round 12, item 2)
+function toggleFocus(on = !document.body.classList.contains('focus-mode')) {
+  document.body.classList.toggle('focus-mode', on);
+  let pill = document.getElementById('focusExit');
+  if (on && !pill) { pill = h('button', { id: 'focusExit', title: 'Leave focus mode (Ctrl+Alt+F)', onClick: () => toggleFocus(false) }, 'Leave focus mode'); document.body.append(pill); }
+  if (!on && pill) pill.remove();
+  if (on) toast('Focus mode: only the paper. Ctrl+Alt+F (or the button at the top right) brings everything back.', '', 4000);
+  try { editor.view.requestMeasure(); } catch {}
+}
+// ---------------------------------------------------------------- keyboard shortcuts (round 12, item 5)
+const FIXED_KEYS = [
+  ['Editor', [['Ctrl+S / Ctrl+Enter', 'Save and compile'], ['Ctrl+K', 'Search or run anything'], ['Ctrl+Shift+P', 'All commands'], ['Ctrl+F / Ctrl+H', 'Find / replace'], ['F3 / Shift+F3', 'Next / previous match'],
+    ['Ctrl+/', 'Comment or uncomment lines'], ['Ctrl+Shift+/', 'Comment out from here to the end'], ['Ctrl+J', 'Show this line in the PDF'], ['Alt+← (⌘[ on a Mac)', 'Back to where you were'], ['F12 / Ctrl+click', 'Go to a label or reference'],
+    ['Ctrl+B / Ctrl+I / Ctrl+U', 'Bold / italic / underline'], ['Ctrl+Shift+V', 'Visual view on or off'], ['Ctrl+Shift+H', 'PDF beside the editor or hidden'], ['Ctrl+\\', 'Side bar'], ['Ctrl+Alt+\\', 'Split screen'], ['Ctrl+Alt+F', 'Focus mode'], ['F1', 'This sheet']]],
+  ['Equations', [['Click a symbol', 'Edit the equation with the cursor there'], ['→ / ← at an equation', 'Go into it, or out of it into the text'], ['Ctrl+E', 'The full equation editor beside the paper'], ['Esc', 'Done'], ['Alt+click', 'Show the LaTeX'],
+    ['Ctrl+Shift+S', 'Symbols'], ['Ctrl+Shift+D', 'Duplicate the equation'], ['Alt+/', 'Flip a fraction'], ['Ctrl+B / Ctrl+I / Ctrl+U', 'Bold / italic / underlined maths'], ['**', '\\cdot'], ['$ in a table cell', 'New maths']]],
+  ['Tables', [['Tab / Shift+Tab', 'Next / previous cell (Tab in the last cell adds a row)'], ['Enter', 'Cell below'], ['Shift+click / Shift+arrows', 'Select cells'], ['Ctrl+C / Ctrl+X / Ctrl+V', 'Copy, cut, paste cells'], ['Ctrl+M', 'Maths in a cell']]],
+];
+function shortcutSheet() {
+  const cmdKeys = [...commands.values()].filter(c => c.key).map(c => [c.key.replace(/Mod/g, MOD === '⌘' ? '⌘' : 'Ctrl'), c.name]);
+  const typing = () => (window.StochaBrackets?.activeShortcuts?.() || []).filter(([k]) => /^[A-Za-z]{2,}$/.test(k));
+  let groups = [];
+  const regroup = () => { groups = [...FIXED_KEYS, ['Commands with a key', cmdKeys], ['Typed in an equation, turns into', typing()]]; };
+  regroup();
+  let redraw = null;
+  // the equation helpers (with the list of typing shortcuts) load with the first equation; load them now if needed
+  if (!window.StochaBrackets) { const sc = document.createElement('script'); const v = document.querySelector('meta[name="stx-version"]')?.content; sc.src = './equation/brackets.js' + (v ? '?v=' + v : ''); sc.onload = () => { regroup(); redraw?.(); }; document.head.append(sc); }
+  let q = '';
+  modal({ title: 'Keyboard shortcuts', wide: true, body(el) {
+    const input = h('input', { type: 'search', placeholder: 'Search (e.g. compile, fraction, alpha)', class: 'ks-search', 'aria-label': 'Search the shortcuts' });
+    const box = h('div', { class: 'ks-body' });
+    const draw = () => {
+      const t = q.toLowerCase();
+      box.replaceChildren(...groups.map(([g, rows]) => { const r = rows.filter(([k, d]) => !t || (k + ' ' + d).toLowerCase().includes(t)); return r.length ? h('section', { class: 'ks-group' }, h('h3', {}, g), h('table', { class: 'ks' }, r.map(([k, d]) => h('tr', {}, h('td', {}, h('kbd', {}, k)), h('td', {}, d))))) : null; }).filter(Boolean));
+    };
+    redraw = draw;
+    input.addEventListener('input', () => { q = input.value; draw(); });
+    el.append(h('div', { class: 'row' }, input, h('button', { onClick: () => palette() }, 'All commands…'), h('button', { onClick: () => {
+      const w = open('', '_blank'); if (!w) return toast('The browser blocked the print window.', 'warn');
+      w.document.write(`<!doctype html><title>StochaTeX keyboard shortcuts</title><style>body{font:12px system-ui,sans-serif;margin:24px;columns:2;column-gap:28px}h3{font-size:13px;margin:14px 0 4px;break-after:avoid}table{border-collapse:collapse;width:100%;break-inside:avoid-column}td{padding:2px 4px;border-bottom:1px solid #ddd;vertical-align:top}kbd{font:11px ui-monospace,monospace;white-space:nowrap}</style><h2 style="column-span:all">StochaTeX keyboard shortcuts</h2>` + box.innerHTML);
+      w.document.close(); setTimeout(() => w.print(), 200);
+    } }, 'Print')), box);
+    draw(); setTimeout(() => input.focus(), 30);
   }, buttons: [{ label: 'Done', primary: true }] });
 }
 function applyPrefs() { document.documentElement.style.setProperty('--ed-size', prefs.get('size', 14) + 'px'); editor.setWrap(prefs.get('wrap', true)); }
@@ -1227,7 +1326,9 @@ function downloadPdf() { if (lastResult?.success && pdf.bytes) download(new Blob
   { id: 'core.showInPdf', name: 'Show this line in the PDF', key: 'Mod+J', run: showInPdf },
   { id: 'core.newFile', name: 'New file…', run: newFile },
   { id: 'core.upload', name: 'Upload files…', run: async () => addFiles(await pickFiles()) },
-  { id: 'core.features', name: 'Features and settings…', run: featuresDialog },
+  { id: 'core.features', name: 'Settings and features…', run: () => featuresDialog() },
+  { id: 'view.focus', name: 'Focus mode: only the paper (on or off)', key: 'Mod+Alt+F', run: () => toggleFocus() },
+  { id: 'help.shortcuts', name: 'Keyboard shortcuts (a sheet you can search and print)', key: 'F1', run: () => shortcutSheet() },
   { id: 'core.zip', name: 'Download project as .zip', run: exportZip },
   { id: 'core.pdf', name: 'Download PDF', run: downloadPdf },
   { id: 'core.find', name: 'Find and replace in this file', key: 'Mod+F', run: () => editor.openSearch() },
@@ -1242,7 +1343,7 @@ function downloadPdf() { if (lastResult?.success && pdf.bytes) download(new Blob
 $('projBtn').onclick = projectMenu; $('folderChip').onclick = folderMenu;
 $('compileBtn').onclick = runCompile; $('compileBtn').title = `Compile (${MOD}+Enter)`;
 $('auto').checked = prefs.get('auto', true); $('auto').onchange = (e) => { prefs.set('auto', e.target.checked); if (e.target.checked) scheduleCompile(0); };
-$('featBtn').onclick = featuresDialog; $('paletteBtn').onclick = palette; $('paletteBtn').title = `All commands (${MOD}+Shift+P)`; $('pdfModeBtn').append(icon('chevron', 13));
+$('featBtn').onclick = () => featuresDialog(); $('paletteBtn').onclick = palette; $('paletteBtn').title = `All commands (${MOD}+Shift+P)`; $('pdfModeBtn').append(icon('chevron', 13));
 $('newFileBtn').onclick = newFile; $('sideHide').append(icon('chevron', 14)); $('sideHide').onclick = () => setSide(false); $('sideHide').title = `Hide the side bar (${MOD}+\\). Click any icon on the left to bring it back.`; $('uploadBtn').onclick = async () => addFiles(await pickFiles());
 $('tabProblems').onclick = () => showBottom('problems'); $('tabLog').onclick = () => showBottom('log');
 $('zoomOut').onclick = () => pdf.setZoom(pdf.zoom / 1.15); $('zoomIn').onclick = () => pdf.setZoom(pdf.zoom * 1.15); $('zoomFit').onclick = () => pdf.setZoom(1);
@@ -1257,6 +1358,9 @@ addEventListener('keydown', (e) => {
   else if (mod && e.altKey && !e.shiftKey && (e.key === '\\' || e.code === 'Backslash')) { e.preventDefault(); split.toggle(); }
   else if (mod && !e.shiftKey && !e.altKey && e.key === '\\') { e.preventDefault(); setSide(document.body.classList.contains('side-off')); }
   else if (mod && e.shiftKey && e.key.toLowerCase() === 'h') { e.preventDefault(); setPdfMode(pdfMode === 'side' ? 'hidden' : 'side'); }
+  else if (mod && e.altKey && !e.shiftKey && (e.code === 'KeyF' || e.key.toLowerCase() === 'f')) { e.preventDefault(); toggleFocus(); }
+  else if (mod && e.shiftKey && !e.altKey && (e.code === 'Slash' || e.key === '?')) { e.preventDefault(); commands.get('comment.toEnd')?.run(); }
+  else if (e.key === 'F1' && !mod && !e.altKey) { e.preventDefault(); shortcutSheet(); }
 }, true);
 const tree = $('side');
 tree.addEventListener('dragover', (e) => { e.preventDefault(); tree.classList.add('drop'); });
@@ -1376,9 +1480,9 @@ function insertMenu() {
   ]);
 }
 $('railEnd').append(
-  h('button', { class: 'rail-btn', title: 'Features', 'aria-label': 'Features', onClick: () => featuresDialog() }, icon('sliders', 18)),
-  h('button', { class: 'rail-btn', title: 'Keyboard shortcuts and all commands', 'aria-label': 'Keyboard shortcuts', onClick: () => palette() }, icon('keyboard', 18)),
-  h('button', { class: 'rail-btn', title: 'Help and about StochaTeX', 'aria-label': 'Help', onClick: () => { featuresDialog(); setTimeout(() => document.querySelector('.modal .about')?.scrollIntoView({ block: 'center' }), 50); } }, icon('help', 18)));
+  h('button', { class: 'rail-btn', title: 'Settings and features', 'aria-label': 'Settings', onClick: () => featuresDialog() }, icon('sliders', 18)),
+  h('button', { class: 'rail-btn', title: 'Keyboard shortcuts (F1)', 'aria-label': 'Keyboard shortcuts', onClick: () => shortcutSheet() }, icon('keyboard', 18)),
+  h('button', { class: 'rail-btn', title: 'Help and about StochaTeX', 'aria-label': 'Help', onClick: () => featuresDialog('about') }, icon('help', 18)));
 setTimeout(drawQuick, 300);
 addRail('files', 'Files', 'files'); if (prefs.get('sideOff', false)) document.body.classList.add('side-off'); showPanel(prefs.get('sidePanel', 'files'));
 $('dockClose').onclick = closeDock;

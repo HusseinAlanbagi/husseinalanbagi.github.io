@@ -4,7 +4,7 @@ export async function open(opts = {}) {
   const p = await b.newPage(); const errs = [];
   p.on('pageerror', e => errs.push('PAGEERR ' + e.message)); p.on('console', m => { if (m.type() === 'error' && !/favicon/.test(m.text())) errs.push('CONSOLE ' + m.text().slice(0, 300)); });
   p.on('response', r => { if (r.status() >= 400 && !/favicon/.test(r.url())) errs.push(r.status() + ' ' + r.url()); });
-  await p.goto('http://localhost:8123/' + (opts.path || 'index.html'));
+  await p.goto('http://localhost:' + (process.env.PORT || 8123) + '/' + (opts.path || 'index.html'));
   const waitCompiled = async (t = 120000) => { await p.waitForFunction(() => { const s = document.getElementById('status'); return s && !s.classList.contains('busy') && /Compiled|error/.test(s.textContent); }, { timeout: t }); return p.$eval('#status', e => e.textContent); };
   return { b, p, errs, waitCompiled };
 }
