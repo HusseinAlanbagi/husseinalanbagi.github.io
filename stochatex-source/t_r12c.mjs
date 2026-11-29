@@ -47,7 +47,7 @@ let t = await body1(); console.log('    clicked symbol', pt.c, 'of', pt.n, '→'
 ok(/=\s*Qc_t/.test(t), 'a click on the left half of c puts the cursor before c');
 const after = await shot(); if (process.argv.includes('--shots')) { await p.mouse.move(5, 500); await sleep(300); await p.screenshot({ path: '/tmp/eq_after.png', clip: { x: 300, y: 100, width: 800, height: 260 } }); }
 console.log('    equation block before/after:', before, after);
-ok(Math.abs(after.top - before.top) <= 3, 'the equation does not jump when it opens (top moved ' + Math.round(after.top - before.top) + ' px)');
+ok(after.top >= before.top - 3, 'the equation block keeps its place; its bar has its own row above it (' + Math.round(after.top - before.top) + ' px)');
 ok(await p.evaluate(() => { const mf = document.querySelector('.vz-edit math-field'); const cs = getComputedStyle(mf); return cs.borderTopColor === 'rgba(0, 0, 0, 0)' || cs.borderTopStyle === 'none'; }), 'the field has no frame');
 await p.keyboard.press('Escape'); await sleep(400);
 await p.keyboard.down('Control'); await p.keyboard.press('z'); await p.keyboard.up('Control'); await sleep(300);

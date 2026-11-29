@@ -1278,7 +1278,7 @@ export default {
         const sd = view.scrollDOM, box = sd.getBoundingClientRect(), minL = box.left + 4, maxR = box.left + sd.clientWidth - 4;
         fmtBar.style.maxWidth = Math.max(160, maxR - minL) + 'px';
         // the head (chips and top bar) may wrap onto two lines in a narrow column: the field moves down to make room
-        const head = el.querySelector('.vz-edit-head'); if (head && !el.classList.contains('vz-quiet')) el.style.paddingTop = Math.max(28, head.offsetHeight + 6) + 'px';
+        const head = el.querySelector('.vz-edit-head'); if (head) el.style.paddingTop = Math.max(28, head.offsetHeight + 6) + 'px';
         for (const b of [bar, fmtBar]) {
           b.style.transform = '';
           const r = b.getBoundingClientRect(); let dx = 0;
@@ -2935,69 +2935,89 @@ export default {
       const parts = [h('span', { class: 'vz-split' },
         btn(ico('copy'), 'Copy the equation as written, without its label (▾ more ways)', act(() => tools.copyQuick())),
         btn(ico('chev', 10), 'More ways to copy: just the maths, with the label, for Word, as an image, a reference', act((y, b) => tools.copyMenu(b)), 'vz-split-dd'))];
+      // compact (round 12 fix): Copy ▾, Cut, Delete, Duplicate, Row ▾ (on align rows) and ⋯ for the rest
+      const rowBtn = h('button', { class: 'vz-hb-rowbtn', hidden: true, title: 'Actions for this row', onMousedown: (e) => { e.preventDefault(); e.stopPropagation(); hbRowMenu(e.currentTarget); } }, 'Row');
       if (mode === 'on' && !ro) {
         parts.push(
           btn(ico('cut'), 'Cut the whole equation (Ctrl+Z puts it back)', act((y) => { hbHide(); tools.cutEquation(y); })),
           btn(ico('trash'), 'Delete the equation (Ctrl+Z brings it back)', act((y) => { hbHide(); tools.deleteEq(y); })),
           btn(ico('dup'), 'Duplicate: a copy right below; its label gets a number', act((y) => { hbHide(); tools.duplicate(y, false); })),
-          h('span', { class: 'vz-bsep' }),
-          btn(ico('pen'), 'Edit it here (same as a click)', act((y) => { hbHide(); startEdit(v, y); })),
-          btn(ico('code'), 'Show its LaTeX', act((y) => { hbHide(); v.dispatch({ selection: { anchor: y.kind === 'dmath' ? (y.inner ?? y.from + 2) : y.from + 1 } }); v.focus(); })),
-          btn(ico('expand'), 'Open it in the full editor beside the paper', act((y) => { hbHide(); v.dispatch({ selection: { anchor: y.kind === 'dmath' ? (y.inner ?? y.from + 2) : y.from + 1 } }); ctx.ui.runCommand('equation.side'); })));
-        if (display) parts.push(h('span', { class: 'vz-bsep' }),
-          btn(ico('hash'), starred() ? 'Number it' : 'Remove its number', act((y) => { hbHide(); tools.toggleNumber(y, starred()); })),
-          btn(h('span', { class: 'vz-hb-lab' }, ico('tag'), label ? h('span', { class: 'vz-hb-refs', title: '' }, String(refs)) : null),
-            label ? `Label ${label}, referred to ${refs} time${refs === 1 ? '' : 's'}: click to rename it or copy \\eqref` : 'Add a label, so you can refer to it with \\eqref',
-            act((y, b) => { if (!label) { hbHide(); return tools.editLabel(y, undefined); }
-              ctx.ui.menu(b, [{ label: `Copy \\eqref{${label}}`, onClick: () => { tools.copyText(`\\eqref{${label}}`, 'the reference'); hbHide(); } },
-                { label: 'Rename the label…', hint: refs ? `${refs} reference${refs === 1 ? '' : 's'} follow` : '', onClick: () => { hbHide(); tools.editLabel(y, label); } }]); })));
-        parts.push(btn(ico('more'), 'More: comment it out, steady state, show in the PDF, model check…', act((y, b) => {
-          const extra = [
-            { label: 'Comment out this equation', title: 'Left out of the PDF; the grey bar brings it back', onClick: () => { hbHide(); commentOut(v, { from: v.state.doc.lineAt(y.from).from, to: v.state.doc.lineAt(y.to).to }, 'equation'); } },
-            { label: 'Show it in the PDF', hint: 'Ctrl+J', onClick: () => { hbHide(); v.dispatch({ selection: { anchor: y.kind === 'dmath' ? (y.inner ?? y.from) : y.from + 1 } }); ctx.ui.runCommand('core.showInPdf'); } },
-            ...(y.kind === 'imath' ? [{ label: 'Make it a display equation', onClick: () => { hbHide(); const [a, z] = bodyRange(v.state, y); const t = v.state.sliceDoc(a, z).trim(); v.dispatch({ changes: { from: y.from, to: y.to, insert: `\n\\[\n  ${t}\n\\]\n` }, userEvent: 'input.math' }); } }] : []),
-            '-'];
-          ctx.ui.menu(b, extra.concat([{ label: 'More equation tools…', onClick: () => tools.moreMenu(b) }]));
-        })));
+          rowBtn,
+          btn(ico('more'), 'More: edit, LaTeX, full editor, number, label, comment out, show in the PDF…', act((y, b0) => {
+            const at = y.kind === 'dmath' ? (y.inner ?? y.from + 2) : y.from + 1;
+            ctx.ui.menu(b0, [
+              { label: 'Edit it here', hint: 'click', onClick: () => { hbHide(); startEdit(v, y); } },
+              { label: 'Show its LaTeX', hint: 'Alt+click', onClick: () => { hbHide(); v.dispatch({ selection: { anchor: at } }); v.focus(); } },
+              { label: 'Open it in the full editor', hint: 'Ctrl+E', onClick: () => { hbHide(); v.dispatch({ selection: { anchor: at } }); ctx.ui.runCommand('equation.side'); } },
+              ...(display ? ['-', { label: starred() ? 'Number it' : 'Remove its number', onClick: () => { hbHide(); tools.toggleNumber(y, starred()); } },
+                label ? { label: `Copy \\eqref{${label}}`, hint: `${refs} reference${refs === 1 ? '' : 's'}`, onClick: () => { tools.copyText(`\\eqref{${label}}`, 'the reference'); hbHide(); } } : null,
+                { label: label ? `Rename the label ${label}…` : 'Add a label…', onClick: () => { hbHide(); tools.editLabel(y, label); } }].filter(Boolean) : []),
+              '-',
+              { label: 'Comment out this equation', title: 'Left out of the PDF; the grey bar brings it back', onClick: () => { hbHide(); commentOut(v, { from: v.state.doc.lineAt(y.from).from, to: v.state.doc.lineAt(y.to).to }, 'equation'); } },
+              { label: 'Show it in the PDF', hint: 'Ctrl+J', onClick: () => { hbHide(); v.dispatch({ selection: { anchor: at } }); ctx.ui.runCommand('core.showInPdf'); } },
+              ...(y.kind === 'imath' ? [{ label: 'Make it a display equation', onClick: () => { hbHide(); const [a0, z] = bodyRange(v.state, y); const t = v.state.sliceDoc(a0, z).trim(); v.dispatch({ changes: { from: y.from, to: y.to, insert: `\n\\[\n  ${t}\n\\]\n` }, userEvent: 'input.math' }); } }] : []),
+              '-', { label: 'More equation tools…', onClick: () => tools.moreMenu(b0) }]);
+          })));
       }
-      const rowBox = h('span', { class: 'vz-hb-row', hidden: true });
-      const bar = h('div', { class: 'vz-hoverbar vz-edit-bar', role: 'toolbar', 'aria-label': 'Equation actions' }, ...parts, rowBox);
+      const bar = h('div', { class: 'vz-hoverbar vz-edit-bar', role: 'toolbar', 'aria-label': 'Equation actions' }, ...parts);
       bar.addEventListener('mouseenter', () => clearTimeout(hbHideT));
       bar.addEventListener('mouseleave', hbLater);
       document.body.append(bar);
-      hb = { bar, el, view: v, x, rowBox, row: -1, tools };
+      hb = { bar, el, view: v, x, rowBtn, row: -1, tools };
       el.classList.add('vz-hovered');
       hbPlace();
     }
+    // where the bar goes, so that it covers nothing (round 12 fix): (1) beside the page, in the right margin, as a
+    // column; (2) on the equation's own line, in the empty space after the maths (before the number); (3) before
+    // the maths; (4) only if none fits, above the equation
     function hbPlace() {
       if (!hb) return;
-      const r = hb.el.getBoundingClientRect(), sr = hb.view.scrollDOM.getBoundingClientRect(), b = hb.bar.getBoundingClientRect();
+      const bar = hb.bar, el = hb.el, v = hb.view;
+      const r = el.getBoundingClientRect(), sr = v.scrollDOM.getBoundingClientRect(), cr = v.contentDOM.getBoundingClientRect();
       if (r.bottom < sr.top || r.top > sr.bottom) return hbHide();
+      const paneRight = sr.left + v.scrollDOM.clientWidth - 2;
+      bar.classList.remove('vz-hb-col');
+      const set = (left, top) => Object.assign(bar.style, { left: Math.round(left) + 'px', top: Math.round(Math.max(sr.top + 2, Math.min(top, sr.bottom - bar.offsetHeight - 2))) + 'px' });
+      // (1) the right margin beside the page
+      bar.classList.add('vz-hb-col'); let b = bar.getBoundingClientRect();
+      if (paneRight - cr.right >= b.width + 6) return set(cr.right + 4, r.top + r.height / 2 - b.height / 2);
+      bar.classList.remove('vz-hb-col'); b = bar.getBoundingClientRect();
+      // the drawn maths and the number, from the glyphs
+      const gs = glyphsOf(el), boxes = gs.map(g => g.getBoundingClientRect()).filter(q => q.width || q.height);
+      const labels = [...el.querySelectorAll('svg[data-labels] use, svg[data-labels] text')].map(g => g.getBoundingClientRect()).filter(q => q.width);
+      const ml = boxes.length ? Math.min(...boxes.map(q => q.left)) : r.left, mr = boxes.length ? Math.max(...boxes.map(q => q.right)) : r.right;
+      const nl = labels.length ? Math.min(...labels.map(q => q.left)) : Math.min(r.right, paneRight);
+      const midTop = r.top + r.height / 2 - b.height / 2;
+      if (hb.x.kind === 'dmath') {
+        if (nl - mr - 16 >= b.width) return set(mr + 12, midTop);            // (2) after the maths
+        if (ml - Math.max(r.left, sr.left) - 16 >= b.width) return set(ml - b.width - 12, midTop);   // (3) before it
+      }
+      // (4) above (below at the top of the pane), right-aligned and kept inside the pane
       let top = r.top - b.height - 3; if (top < sr.top + 2) top = r.bottom + 3;
-      let left = hb.x.kind === 'dmath' ? r.right - b.width : r.left; left = Math.max(sr.left + 4, Math.min(left, sr.right - b.width - 14));
-      Object.assign(hb.bar.style, { top: top + 'px', left: left + 'px' });
+      let left = hb.x.kind === 'dmath' ? Math.min(r.right, nl + 40) - b.width : r.left;
+      left = Math.max(sr.left + 4, Math.min(left, paneRight - b.width - 4));
+      Object.assign(bar.style, { top: top + 'px', left: left + 'px' });
+    }
+    function hbRowMenu(anchor) {
+      if (!hb || hb.row < 0) return;
+      const k = hb.row, ops = hbRowOps(hb.view, hb.x, k); if (!ops) return;
+      const v0 = hb.view, go = (fn) => () => { fn(); try { v0.contentDOM.focus({ preventScroll: true }); } catch {} };
+      ctx.ui.menu(anchor, [{ heading: `Row ${k + 1} of ${ops.n}` },
+        { label: 'Copy this row', onClick: go(ops.copy) }, { label: 'Duplicate it below', onClick: go(ops.dup) }, { label: 'Delete this row', onClick: go(ops.del) },
+        ...(k > 0 ? [{ label: 'Move it up', onClick: go(() => ops.move(-1)) }] : []), ...(k < ops.n - 1 ? [{ label: 'Move it down', onClick: go(() => ops.move(1)) }] : []),
+        { label: ops.numbered ? 'No number for this row (\\nonumber)' : 'Give this row its number back', onClick: go(ops.number) }]);
     }
     // the row of an align under the pointer: row actions join the bar
     function hbRow(e) {
-      if (!hb || hoverMode() !== 'on' || hb.view.state.readOnly || hb.x.kind !== 'dmath' || !(hb.x.rows && hb.x.rows.length > 1)) return;
+      if (!hb || hoverMode() !== 'on' || hb.view.state.readOnly || hb.x.kind !== 'dmath' || !(hb.x.rows && hb.x.rows.length > 1) || !hb.rowBtn) return;
       const rowsEls = [...hb.el.querySelectorAll('g[data-mml-node="mtr"], g[data-mml-node="mlabeledtr"]')];
       const g = e.target.closest?.('g[data-mml-node="mtr"], g[data-mml-node="mlabeledtr"]');
       let k = g ? rowsEls.indexOf(g) : -1;
       if (k < 0) { const y = e.clientY; k = rowsEls.findIndex(el => { const q = el.getBoundingClientRect(); return y >= q.top - 2 && y <= q.bottom + 2; }); }
       if (k === hb.row || k < 0) return;
       hb.row = k;
-      const ops = hbRowOps(hb.view, hb.x, k); if (!ops) return;
-      const v0 = hb.view;
-      const btn = (icon, title, fn) => h('button', { title, 'aria-label': title.split(/[(:]/)[0].trim(), onMousedown: (ev) => { ev.preventDefault(); ev.stopPropagation(); fn(); try { v0.contentDOM.focus({ preventScroll: true }); } catch {} } }, icon);
-      hb.rowBox.hidden = false;
-      hb.rowBox.replaceChildren(h('span', { class: 'vz-bsep' }), h('span', { class: 'vz-hb-rowlab' }, `Row ${k + 1}`),
-        btn(ico('copy'), `Copy row ${k + 1} (its maths, without label)`, ops.copy),
-        btn(ico('dup'), `Duplicate row ${k + 1} below it`, ops.dup),
-        btn(ico('trash'), `Delete row ${k + 1}`, ops.del),
-        btn('↑', `Move row ${k + 1} up`, () => ops.move(-1)),
-        btn('↓', `Move row ${k + 1} down`, () => ops.move(1)),
-        btn(h('span', { class: ops.numbered ? '' : 'vz-hb-off' }, ico('hash')), ops.numbered ? `Row ${k + 1}: no number (\\nonumber)` : `Row ${k + 1}: give it its number back`, ops.number));
-      hbPlace();
+      const show = hb.rowBtn.hidden; hb.rowBtn.hidden = false; hb.rowBtn.textContent = `Row ${k + 1} ▾`; hb.rowBtn.title = `Actions for row ${k + 1}: copy, duplicate, delete, move, number`;
+      if (show) hbPlace();
     }
     const hoverPlugin = ViewPlugin.fromClass(class {
       constructor(v) {
@@ -3352,16 +3372,16 @@ export default {
 .vz-idchip.mc-in { color: #1f7a3f; border-color: color-mix(in srgb, #1f7a3f 40%, var(--line)); }
 .vz-idchip.mc-part { color: #a06a12; }
 .vz-cblock-back { margin-left: 10px; font: 12px var(--sans, sans-serif); padding: 1px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); color: var(--accent); cursor: pointer; } .vz-cblock-back:hover { background: var(--accent-soft); }
-.vz-edit.vz-quiet { padding-top: 0 !important; }
 .vz-edit.vz-quiet math-field { border-color: transparent; box-shadow: none; background: transparent; padding-top: 0; padding-bottom: 0; }
 .vz-edit.vz-quiet:not(.vz-edit-i) math-field::part(content) { justify-content: center; text-align: center; }
 .vz-edit.vz-quiet:not(.vz-edit-i) math-field::part(container) { justify-content: center; }
-.vz-edit.vz-quiet > .vz-edit-head { position: absolute; bottom: 100%; right: 0; z-index: 5; }
 .vz-edit.vz-quiet > .vz-edit-head, .vz-edit.vz-quiet .vz-fmt-bar, .vz-edit.vz-quiet > .vz-edit-bar { transition: opacity .15s; }
 .vz-edit.vz-quiet:not(:hover):not(.vz-has-sel) > .vz-edit-head, .vz-edit.vz-quiet:not(:hover):not(.vz-has-sel) .vz-fmt-bar, .vz-edit.vz-quiet:not(:hover):not(.vz-has-sel) > .vz-edit-bar { opacity: 0; pointer-events: none; }
 .vz-codebar-bottom { position: relative; } .vz-cb-fold { position: absolute; right: 2px; top: 2px; z-index: 2; border: 0; background: transparent; color: var(--muted); font: 11px var(--sans, sans-serif); cursor: pointer; padding: 0 4px; border-radius: 4px; } .vz-cb-fold:hover { background: var(--accent-soft); color: var(--accent); }
 .vz-codebar-bottom.folded > :not(.vz-cb-fold) { display: none; } .vz-codebar-bottom.folded { min-height: 18px; } .vz-codebar-bottom.folded > .vz-cb-fold { right: auto; left: 2px; }
-.vz-hoverbar { position: fixed; z-index: 900; display: flex; align-items: center; flex-wrap: nowrap; animation: vzhb .12s ease-out; }
+.vz-hoverbar.vz-edit-bar { position: fixed; right: auto; bottom: auto; width: max-content; max-width: 90vw; z-index: 900; display: flex; align-items: center; flex-wrap: nowrap; animation: vzhb .12s ease-out; }
+.vz-hoverbar.vz-hb-col { flex-direction: column; } .vz-hoverbar.vz-hb-col .vz-split { flex-direction: column; } .vz-hoverbar.vz-hb-col .vz-hb-rowbtn { writing-mode: horizontal-tb; font-size: 10px; padding: 0 3px; }
+.vz-hb-rowbtn { font: 500 11px var(--ui); white-space: nowrap; } .vz-hb-rowbtn[hidden] { display: none; }
 @keyframes vzhb { from { opacity: 0; transform: translateY(2px); } }
 .vz-hb-lab { display: inline-flex; align-items: center; gap: 1px; } .vz-hb-refs { font: 600 10px var(--sans, sans-serif); color: var(--muted); }
 .vz-hb-row { display: inline-flex; align-items: center; gap: 2px; } .vz-hb-row[hidden] { display: none; }

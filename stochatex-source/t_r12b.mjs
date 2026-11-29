@@ -57,9 +57,10 @@ await hover(1); await barBtn('Copy the equation as written'); await sleep(300);
 c = await clip(); ok(/^\\\[[\s\S]*k_t[\s\S]*\\\]$/.test(c), 'a \\[ … \\] equation copies as \\[ … \\]: ' + JSON.stringify(c));
 // rows of the align: hover the second row, delete it
 const r2 = await hover(2, 0.5);
-const rowLab = await p.evaluate(() => document.querySelector('.vz-hb-row:not([hidden]) .vz-hb-rowlab')?.textContent || '');
-ok(rowLab === 'Row 2', 'hovering the middle row of an align offers its row actions: ' + rowLab);
-await p.evaluate(() => { const b = [...document.querySelectorAll('.vz-hb-row button')].find(x => /^Delete row/.test(x.title)); b.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true })); }); await sleep(400);
+const rowLab = await p.evaluate(() => { const b = document.querySelector('.vz-hb-rowbtn:not([hidden])'); return b ? b.textContent : ''; });
+ok(/^Row 2/.test(rowLab), 'hovering the middle row of an align offers its row actions: ' + rowLab);
+await p.evaluate(() => document.querySelector('.vz-hb-rowbtn').dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))); await sleep(200);
+await p.evaluate(() => [...document.querySelectorAll('.menu button, .menu [role=menuitem]')].find(x => /Delete this row/.test(x.textContent)).click()); await sleep(400);
 let s = await src(); ok(/a_t &= b_t \\label\{eq:a\} \\\\\n\s*e_t &= f_t/.test(s) && !/c_t &= d_t/.test(s), 'Delete row removes only that row');
 await p.keyboard.down('Control'); await p.keyboard.press('z'); await p.keyboard.up('Control'); await sleep(300);
 ok(/c_t &= d_t/.test(await src()), 'Ctrl+Z brings the row back');
