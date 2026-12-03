@@ -1360,7 +1360,7 @@ addEventListener('keydown', (e) => {
   else if (mod && !e.shiftKey && !e.altKey && e.key === '\\') { e.preventDefault(); setSide(document.body.classList.contains('side-off')); }
   else if (mod && e.shiftKey && e.key.toLowerCase() === 'h') { e.preventDefault(); setPdfMode(pdfMode === 'side' ? 'hidden' : 'side'); }
   else if (mod && e.altKey && !e.shiftKey && (e.code === 'KeyF' || e.key.toLowerCase() === 'f')) { e.preventDefault(); toggleFocus(); }
-  else if (mod && e.shiftKey && !e.altKey && (e.code === 'Slash' || e.key === '?')) { e.preventDefault(); commands.get('comment.toEnd')?.run(); }
+  else if (mod && e.shiftKey && !e.altKey && (e.code === 'Slash' || e.key === '?' || e.key === '/')) { /* e.key '/': keyboards where / needs Shift (German Shift+7) */ e.preventDefault(); commands.get('comment.toEnd')?.run(); }
   else if (e.key === 'F1' && !mod && !e.altKey) { e.preventDefault(); shortcutSheet(); }
 }, true);
 const tree = $('side');

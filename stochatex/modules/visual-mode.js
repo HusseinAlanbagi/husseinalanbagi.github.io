@@ -1429,7 +1429,7 @@ export default {
       // (braces that do nothing, spacing, one row per line, lined-up &); an untouched one keeps its source exactly
       if (!empty && ed && sess.kind0 === 'dmath' && CC && cleanOnDone()) {
         const it = view.state.field(field, false)?.p.items.find(y => y.from === ed.from && y.kind === 'dmath');
-        if (it) { const src = view.state.sliceDoc(it.from, it.to); if (src !== sess.src0) { const n = CC.cleanEquation(src, { autoSize: autoSizeOn() }); if (n && n !== src) view.dispatch({ changes: { from: it.from, to: it.to, insert: n }, userEvent: 'input.clean' }); } }
+        if (it) { const src = view.state.sliceDoc(it.from, it.to); if (src !== sess.src0) { const n = CC.cleanEquation(src, { autoSize: autoSizeOn() }); if (n && n !== src) view.dispatch({ changes: CC.charChanges(src, n).map(c => ({ from: it.from + c.from, to: it.from + c.to, insert: c.insert })), userEvent: 'input.clean', ...(ctx.cm.Transaction ? { annotations: ctx.cm.Transaction.addToHistory.of(false) } : {}) }); } }   // small changes, not a step of its own: Ctrl+Z still undoes your edit
       }
       if (focus) view.focus();
     }
@@ -3107,11 +3107,15 @@ export default {
 
     // ---- commenting out (round 12, item 10): from the cursor to the end of the paper, a section, a paragraph, an
     // equation …, wrapped in \iffalse … \fi marker lines (lib/comment-out.js); "Bring it back" removes the two lines
-    const otherTexts = (v) => ctx.project.files().filter(f => /\.tex$/i.test(f) && f !== ctx.editor.path).map(f => ctx.project.read(f) || '');
+    // the pane the command is for: the second (split) pane when it was clicked last (round 13: commands used the left pane's cursor)
+    const actView = () => ctx.editor.activeView || ctx.editor.view, actPath = () => ctx.editor.activePath || ctx.editor.path;
+    const otherTexts = (v) => ctx.project.files().filter(f => /\.tex$/i.test(f) && f !== actPath()).map(f => ctx.project.read(f) || '');
     function commentOut(v, r, what) {
       if (!v || roNote(v)) return false;
       const text = v.state.doc.toString(), sn = CO.snap(text, r.from, r.to + 1);
       if (CO.regions(text).some(x => sn.from < x.to && sn.to > x.from)) { ctx.ui.toast('That part is already (partly) commented out: bring it back first.', 'warn'); return false; }
+      if (sn.from < CO.body(text).start) { ctx.ui.toast('The preamble cannot be commented out: it sets up the whole paper. Use % on single lines there.', 'warn'); return false; }
+      const why = CO.unsafe(text, sn); if (why) { ctx.ui.toast(`Not commented out: ${why}. Comment out the parts around it instead.`, 'warn', 8000); return false; }
       const changes = CO.wrapChanges(text, sn), lines = text.slice(sn.from, sn.to).split('\n').length;
       v.dispatch({ changes, userEvent: 'input.comment', selection: { anchor: Math.max(0, sn.from - 1) } });   // just before it, so the grey bar shows
       const refs = CO.refsInto(text, sn, otherTexts(v));
@@ -3128,8 +3132,12 @@ export default {
     }
     const sel = (v) => ({ from: v.state.selection.main.from, to: v.state.selection.main.to });
     const scoped = (scope, what, opts) => () => {
-      const v = view(); if (!v) return false;
-      const r = CO.rangeFor(v.state.doc.toString(), scope, sel(v), opts);
+      const v = actView(); if (!v) return false;
+      const text0 = v.state.doc.toString(), s0 = sel(v);
+      if (s0.from < CO.body(text0).start && scope !== 'end') { ctx.ui.toast('The cursor is in the preamble, which cannot be commented out: it sets up the whole paper.', 'warn'); return false; }
+      const inR = CO.regions(text0).find(x => s0.from >= x.from && s0.from <= x.to);
+      if (inR) { ctx.ui.toast(h('span', {}, 'This is already commented out. ', h('button', { class: 'small', onClick: (e) => { e.target.closest('.toast')?.remove(); bringBack(v, s0.from); } }, 'Bring it back')), 'warn', 7000); return false; }
+      const r = CO.rangeFor(text0, scope, s0, opts);
       if (!r) { ctx.ui.toast(scope === 'selection' ? 'Select the text to comment out first.' : scope === 'section' || scope === 'subsection' ? `The cursor is not in a ${scope}.` : scope === 'env' ? 'The cursor is not in an equation, table, figure or list.' : 'Nothing to comment out there.'); return false; }
       return commentOut(v, r, what);
     };
@@ -3141,7 +3149,7 @@ export default {
     ctx.ui.addCommand({ id: 'comment.paragraph', name: 'Comment out this paragraph', run: scoped('paragraph', 'this paragraph') });
     ctx.ui.addCommand({ id: 'comment.env', name: 'Comment out this equation, table, figure or list', run: scoped('env', 'it') });
     ctx.ui.addCommand({ id: 'comment.selection', name: 'Comment out the selection (as \\iffalse … \\fi)', run: scoped('selection', 'the selection') });
-    ctx.ui.addCommand({ id: 'comment.back', name: 'Bring back the commented-out part at the cursor', run: () => bringBack(view(), view()?.state.selection.main.head ?? 0) });
+    ctx.ui.addCommand({ id: 'comment.back', name: 'Bring back the commented-out part at the cursor', run: () => bringBack(actView(), actView()?.state.selection.main.head ?? 0) });
     ctx.ui.addCommand({ id: 'comment.keepBib', get name() { return (keepBib() ? '✓ ' : '') + 'Comment out to the end: keep the reference list'; }, run: () => { ctx.settings.set('commentKeepBib', !keepBib()); ctx.ui.toast(keepBib() ? 'The reference list stays in the PDF.' : 'The reference list is commented out too.'); } });
     // every commented-out part, in all .tex files
     function allCommented() {
@@ -3161,8 +3169,8 @@ export default {
     } });
     // compile only up to here / only this section: a one-off PDF from a changed copy; the source is not touched
     function partialCompile(scope) {
-      const v = view(); if (!v || !ctx.compile.runWith) return false;
-      const text = v.state.doc.toString(), path = ctx.editor.path;
+      const v = actView(); if (!v || !ctx.compile.runWith) return false;
+      const text = v.state.doc.toString(), path = actPath();
       const main = ctx.project.mainFile;
       if (main && path !== main) { ctx.ui.toast(`This works in the main file (${main}). Open it, or make this file the main file.`); return false; }
       let r, label;

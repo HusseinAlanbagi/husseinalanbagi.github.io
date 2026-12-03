@@ -21,6 +21,21 @@ const TYPES = [['endo', 'Endogenous', 'E'], ['shock', 'Shock', 'S'], ['param', '
 const show = (s, t) => `${s.tex}${t == null ? '' : `, dated ${t === 0 ? 't' : t > 0 ? 't+' + t : 't−' + -t}`}`;
 
 // files: [{ path, text }]; opts: { mode: 'numbered' | 'all', multi: [names], vars: { key: { type, name } } }
+// lines (1-based) left out of the PDF: \iffalse … \fi (ours from "Comment out" and the user's, nested \if counted) and \begin{comment}
+export function offLines(text) {
+  const lines = text.split('\n'), out = [], code = (l) => { for (let i = 0; i < l.length; i++) { if (l[i] === '\\') { i++; continue; } if (l[i] === '%') return l.slice(0, i); } return l; };
+  for (let i = 0; i < lines.length; i++) {
+    const c = code(lines[i]);
+    if (/\\begin\s*\{comment\}/.test(c)) { let j = i; while (j < lines.length && !/\\end\s*\{comment\}/.test(lines[j])) j++; out.push([i + 1, j + 1]); i = j; continue; }
+    const k = c.search(/\\iffalse(?![A-Za-z])/); if (k < 0) continue;
+    let d = 0, j = i;
+    outer: for (; j < lines.length; j++) for (const t of (j === i ? c.slice(k) : code(lines[j])).matchAll(/\\(if[A-Za-z@]*|fi)(?![A-Za-z@])/g)) {
+      if (t[1] === 'fi') { if (--d === 0) break outer; } else if (!/^if(thenelse|boolexpr|toggle|bool|strequal|strempty|blank|defstring|csdef|csundef|def|undef|dimcomp|numcomp)$/.test(t[1])) d++;
+    }
+    out.push([i + 1, Math.min(j, lines.length - 1) + 1]); i = j;
+  }
+  return out;
+}
 export function checkProject(files, opts = {}) {
   const mode = opts.mode || 'numbered', multi = new Set(opts.multi || []), chosen = opts.vars || {};
   const eqs = [], envs = new Map();
@@ -30,9 +45,10 @@ export function checkProject(files, opts = {}) {
     if (marks.length) marked = true;
     const inMarks = (line) => { if (!marks.length) return true; let on = false; for (const m of marks) { if (m.line > line) break; on = m.kind === 'begin'; } return on; };
     const envMap = new Map(); envs.set(path, envMap);
-    const lists = listBlocks(text).map(b => [b.beginLine, b.endLine]);
+    const lists = listBlocks(text).map(b => [b.beginLine, b.endLine]), off = offLines(text);
     for (const e of findEquations(text)) {
       if (lists.some(([a, z]) => e.line >= a && e.line <= z)) continue;      // the list of model equations is a copy, never counted
+      if (off.some(([a, z]) => e.line >= a && e.line <= z)) continue;        // commented out (\iffalse … \fi, \begin{comment}): not in the paper (round 13)
       let r; try { r = scan(e.tex, 0, undefined, multi); } catch { continue; }
       const candidate = r.symbols.some(s => s.time !== null) && /=/.test(e.tex.replace(/%.*$/gm, ''));
       const auto = marks.length ? inMarks(e.line) && candidate : candidate && (mode === 'all' || e.numbered);

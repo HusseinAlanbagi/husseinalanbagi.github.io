@@ -24,6 +24,7 @@ export function envPairs(text) {
   }
   return out;
 }
+const WHOLE_ENVS = /^(equation|align|alignat|flalign|gather|multline|eqnarray|displaymath|math|split|aligned|alignedat|gathered|cases|array|[pbvBV]?matrix|smallmatrix|tabular\*?|tabularx|tabulary|longtable|tikzpicture|picture)\*?$/;
 // [from, to) widened to whole lines and until no environment is cut in half
 export function snap(text, from, to) {
   const pairs = envPairs(text);
@@ -32,7 +33,7 @@ export function snap(text, from, to) {
     let moved = false;
     for (const p of pairs) {
       const inA = p.b < a && a < p.e, inB = p.b < b && b < p.e;   // the range starts / ends inside this environment
-      if (inA && inB) { const na = lineStart(text, p.b), nb = lineEnd(text, p.e - 1); if (na !== a || nb !== b) { a = na; b = nb; moved = true; } }   // inside one environment: take it whole
+      if (inA && inB) { if (!WHOLE_ENVS.test(p.name)) continue; const na = lineStart(text, p.b), nb = lineEnd(text, p.e - 1); if (na !== a || nb !== b) { a = na; b = nb; moved = true; } }   // inside maths or a table: take it whole (rows cannot be left out on their own); inside a list or a theorem, lines can
       else if (inA) { a = lineStart(text, p.b); moved = true; }
       else if (inB) { b = lineEnd(text, p.e - 1); moved = true; }
     }
@@ -68,6 +69,26 @@ function headingSpan(text, pos, level) {
   const stop = Math.min(next ? next.i : end, endOfPaper(text, own.i, { keepBib: true }));
   return { from: lineStart(text, own.i), to: lineEnd(text, Math.max(own.i, stop - 1)) };
 }
+const INNER_ENVS = /^(tabular\*?|tabularx|tabulary|longtable|center|flushleft|flushright|cases|dcases|aligned|alignedat|split|gathered|multlined|array|[pbvBV]?matrix|smallmatrix|minipage|subfigure|subtable|threeparttable|tablenotes|adjustbox|resizebox)$/;
+// the body of the document: [start, end)
+export function body(text) { return bodyBounds(text); }
+// a reason the range cannot be wrapped in \iffalse … \fi, or null: TeX skips the part token by token, so an \if or \fi
+// inside a verbatim block (or \verb, or a comment environment) would end the skipping too early, and a range that
+// cuts an \if … \fi in half would unbalance it
+export function unsafe(text, r) {
+  const part = noComments(text.slice(r.from, r.to));
+  const IFS = /\\(if[a-zA-Z@]*|fi|else|or)(?![a-zA-Z@])/g;
+  const NOT_IF = /^if(thenelse|boolexpr|toggle|bool|strequal|strempty|blank|defstring|csdef|csundef|def|undef|dimcomp|numcomp|stringequal)$/;
+  const verb = /\\begin\s*\{(verbatim\*?|Verbatim\*?|BVerbatim|LVerbatim|lstlisting|minted|comment|alltt|filecontents\*?)\}([\s\S]*?)\\end\s*\{\1\}|\\verb\*?(.)[^\n]*?\3/g;
+  for (const m of part.matchAll(verb)) {
+    const inner = m[0];
+    if ([...inner.matchAll(IFS)].some(x => !NOT_IF.test(x[1]))) { const line = text.slice(0, r.from + m.index).split('\n').length; return `line ${line} has a ${m[1] ? m[1] + ' block' : '\\verb'} with \\if or \\fi in it, which \\iffalse cannot skip`; }
+  }
+  let d = 0;
+  for (const x of part.replace(verb, ' ').replace(/\\(newif|let|def|newcommand|renewcommand|providecommand)\s*\{?\s*\\if[a-zA-Z@]*/g, ' ').matchAll(IFS)) { if (x[1] === 'fi') d--; else if (x[1] !== 'else' && x[1] !== 'or' && !NOT_IF.test(x[1])) d++; if (d < 0) break; }
+  if (d !== 0) return 'it would cut an \\if … \\fi in half';
+  return null;
+}
 // the range for a scope: 'end' | 'above' | 'section' | 'subsection' | 'paragraph' | 'env' | 'selection'
 export function rangeFor(text, scope, sel, opts = {}) {
   const pos = sel.from, { start } = bodyBounds(text);
@@ -75,8 +96,12 @@ export function rangeFor(text, scope, sel, opts = {}) {
   if (scope === 'end') { const a = Math.max(start, paraStart(text, pos)); const stop = endOfPaper(text, a, opts); if (stop > a) r = { from: a, to: Math.max(a, stop - 1) }; }
   else if (scope === 'above') { const a = start, b = paraStart(text, pos); if (b > a) r = { from: a, to: b - 1 }; }
   else if (scope === 'section' || scope === 'subsection') r = headingSpan(text, pos, scope);
-  else if (scope === 'paragraph') r = { from: paraStart(text, pos), to: paraEnd(text, pos) };
-  else if (scope === 'env') { const p = envPairs(text).filter(x => x.b <= pos && x.e >= pos).sort((x, y) => (x.e - x.b) - (y.e - y.b))[0]; if (p) r = { from: p.b, to: p.e }; }
+  else if (scope === 'paragraph') { if (!text.slice(lineStart(text, pos), lineEnd(text, pos)).trim()) return null; r = { from: paraStart(text, pos), to: paraEnd(text, pos) }; }   // a blank line is no paragraph
+  else if (scope === 'env') {
+    // the smallest block around the cursor: an equation, a list, a table or figure (not the tabular or the cases inside it)
+    const all = envPairs(text).filter(x => x.b <= pos && x.e >= pos).sort((x, y) => (x.e - x.b) - (y.e - y.b));
+    const p = all.find(x => !INNER_ENVS.test(x.name)) || all[0]; if (p) r = { from: p.b, to: p.e };
+  }
   else if (scope === 'selection') r = sel.to > sel.from ? { from: sel.from, to: sel.to } : null;
   if (!r) return null;
   const sn = snap(text, r.from, r.to + 1);

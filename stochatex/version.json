@@ -1,8 +1,8 @@
 {
- "v": "9119d57cc9",
+ "v": "d21eca04ba",
  "files": {
   "app.css": "f73b0bf7b2",
-  "core.js": "9ec52fae71",
+  "core.js": "3df4f1578b",
   "pdfwin.js": "331affa1f3",
   "engine-worker.js": "76f66486ad",
   "equation/brackets.js": "53d0969d95",
@@ -16,8 +16,8 @@
   "modules/formatting.js": "cffb51f8b7",
   "modules/irf-figures.js": "7b944fee5d",
   "modules/lib/clean.js": "6170077d98",
-  "modules/lib/code-clean.js": "4b3e4c5a19",
-  "modules/lib/comment-out.js": "4b103d2289",
+  "modules/lib/code-clean.js": "c5922b5ffe",
+  "modules/lib/comment-out.js": "c84315726d",
   "modules/lib/dynare.js": "192d992d57",
   "modules/lib/latex-math.js": "e455d42b78",
   "modules/lib/latex-text.js": "f26c6e5cb3",
@@ -25,12 +25,12 @@
   "modules/lib/model-state.js": "2bbb0677db",
   "modules/lib/table-edit.js": "35585f0090",
   "modules/lib/viewplace.js": "7cb3c2d4a1",
-  "modules/model-checks.js": "7bd02dd521",
+  "modules/model-checks.js": "3979b57421",
   "modules/navigation.js": "7781ad46ec",
   "modules/outline.js": "78e258e411",
   "modules/proofread.js": "b0c01daa8a",
   "modules/snippets.js": "86b5621dce",
-  "modules/visual-mode.js": "d81d374d79",
+  "modules/visual-mode.js": "9a9ea77ee2",
   "modules/word-count.js": "d8d5dff0a0"
  }
 }

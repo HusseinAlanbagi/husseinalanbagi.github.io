@@ -14,7 +14,7 @@ import { tags as t } from '@lezer/highlight';
 // which editor a state belongs to: 'main', or 'pane' for the split screen's second pane (modules that keep one
 // editing session, such as a table being edited, draw it only in the editor where it was opened)
 const viewId = Facet.define({ combine: (v) => v[0] || 'main' });
-export const cm = { viewId, undo, EditorState, Compartment, EditorSelection, StateEffect, StateField, Prec, RangeSetBuilder, EditorView, keymap, Decoration, ViewPlugin, WidgetType, hoverTooltip, showTooltip, snippet, snippetCompletion, startCompletion, setDiagnostics, openSearchPanel };
+export const cm = { viewId, undo, EditorState, Transaction, Compartment, EditorSelection, StateEffect, StateField, Prec, RangeSetBuilder, EditorView, keymap, Decoration, ViewPlugin, WidgetType, hoverTooltip, showTooltip, snippet, snippetCompletion, startCompletion, setDiagnostics, openSearchPanel };
 
 const light = HighlightStyle.define([
   { tag: [t.keyword, t.tagName], color: 'var(--syn-cmd)' }, { tag: t.comment, color: 'var(--syn-comment)', fontStyle: 'italic' },

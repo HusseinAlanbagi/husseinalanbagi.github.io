@@ -450,8 +450,16 @@ export function cleanEquation(src, opts = {}) {
 }
 
 // ---------------------------------------------------------------- line diff (Myers) and hunks
-export function lineDiff(aText, bText) {
-  const a = aText.split('\n'), b = bText.split('\n'), n = a.length, m = b.length, max = n + m;
+export function lineDiff(aText, bText) { return seqDiff(aText.split('\n'), bText.split('\n')); }
+// the changes that turn a into b, character by character ([{ from, to, insert }], positions in a), so an editor's
+// undo history and cursor map through them (one big replacement would lose both)
+export function charChanges(a, b) {
+  const A = [...a], B = [...b], hs = seqDiff(A, B);
+  const off = []; let k = 0; for (let i = 0; i <= A.length; i++) { off.push(k); if (i < A.length) k += A[i].length; }
+  return hs.map(x => ({ from: off[x.a0], to: off[x.a1], insert: B.slice(x.b0, x.b1).join('') }));
+}
+export function seqDiff(a, b) {
+  const n = a.length, m = b.length, max = n + m;
   const v = new Map([[1, 0]]), trace = [];
   let found = false;
   for (let d = 0; d <= max && !found; d++) {
