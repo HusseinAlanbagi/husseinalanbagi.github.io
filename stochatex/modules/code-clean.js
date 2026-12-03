@@ -57,7 +57,10 @@ export default {
         chk(ctx.settings.get('eqOnDone', true), 'Clean an equation when I finish editing it', 'The visual equation editor writes the equation with these rules when you press Done', (val) => ctx.settings.set('eqOnDone', val)),
         chk(ctx.settings.get('onSave', false), 'Clean the file when I save (Ctrl+S)', 'Only the rules that never change the PDF', (val) => ctx.settings.set('onSave', val)),
         chk(ctx.settings.get('verify', true), 'Compile afterwards and check the PDF', 'The page count must stay the same; you are told if it does not', (val) => ctx.settings.set('verify', val)));
-      body.append(opts, rulesEl, summary, list, notesEl);
+      // the rules fold away (remembered), so the changes get the room on a small window
+      const rulesSum = h('summary', {});
+      const rulesBox = h('details', { class: 'cc-rules-box', open: ctx.settings.get('rulesOpen', false), onToggle: (e) => ctx.settings.set('rulesOpen', e.target.open) }, rulesSum, rulesEl);
+      body.append(opts, rulesBox, summary, list, notesEl);
 
       function compute() {
         const files = scope === 'project' ? texFiles() : [ctx.editor.path];
@@ -72,10 +75,14 @@ export default {
         const counts = {}; for (const p of plan) for (const [k, n] of Object.entries(p.counts)) counts[k] = (counts[k] || 0) + n;
         rulesEl.querySelectorAll('.cc-n').forEach(el => { const n = counts[el.dataset.rule]; el.textContent = n ? ` ${n}` : ''; });
         const nh = plan.reduce((a, p) => a + p.hunks.length, 0);
+        const nOn = RULES.filter(r => rules[r.id]).length;
+        rulesSum.textContent = `Rules: ${nOn} of ${RULES.length} on — ` + (Object.entries(counts).filter(([, n]) => n).map(([k, n]) => `${RULES.find(r => r.id === k)?.name || k} ${n}`).join(', ') || 'nothing found');
         summary.textContent = nh ? `${nh} change${nh === 1 ? '' : 's'} in ${plan.length} file${plan.length === 1 ? '' : 's'}. Untick any you do not want.` : 'Nothing to clean: the code is already tidy.';
         list.replaceChildren(...plan.flatMap(p => p.hunks.map((x, i) => {
           const key = p.file + '#' + i, a = p.before.split('\n').slice(x.a0, x.a1), b = p.after.split('\n').slice(x.b0, x.b1);
-          const cap = (ls, cls) => [...ls.slice(0, 12).map(l => h('div', { class: cls }, (cls === 'cc-del' ? '− ' : '+ ') + (l.replace(/ /g, '·') || ' '))), ls.length > 12 ? h('div', { class: 'cc-more' }, `… ${ls.length - 12} more lines`) : null];
+          // long lines wrap; spaces show as · and spaces at a line's end are marked, so a change you cannot see is visible
+          const line = (l, cls) => { const m = /[ \t]+$/.exec(l), body = m ? l.slice(0, m.index) : l; return h('div', { class: cls }, (cls === 'cc-del' ? '− ' : '+ ') + (body.replace(/ /g, '·') || (m ? '' : ' ')), m ? h('span', { class: 'cc-ws', title: 'spaces at the end of the line' }, m[0].replace(/ /g, '·').replace(/\t/g, '→')) : null); };
+          const cap = (ls, cls) => [...ls.slice(0, 12).map(l => line(l, cls)), ls.length > 12 ? h('div', { class: 'cc-more' }, `… ${ls.length - 12} more lines`) : null];
           return h('div', { class: 'cc-hunk' + (off.has(key) ? ' cc-off' : '') },
             h('label', { class: 'cc-head' }, h('input', { type: 'checkbox', checked: !off.has(key), onChange: (e) => { if (e.target.checked) off.delete(key); else off.add(key); e.target.closest('.cc-hunk').classList.toggle('cc-off', !e.target.checked); } }),
               ` ${p.file}, line ${x.a0 + 1}`),
@@ -157,7 +164,11 @@ const CSS = `
 .cc-hunk { border: 1px solid var(--line); border-radius: 6px; margin: 6px 0; overflow: hidden; }
 .cc-hunk.cc-off .cc-diff { opacity: .35; }
 .cc-head { display: block; padding: 4px 8px; background: var(--panel); font-size: 12px; cursor: pointer; }
-.cc-diff { font: 12px/1.45 var(--mono, monospace); white-space: pre; overflow-x: auto; }
+.cc-modal .modal-body, .cc, .cc-list, .cc-hunk { min-width: 0; }
+.cc-diff { font: 12px/1.45 var(--mono, monospace); white-space: pre-wrap; word-break: break-all; }
+.cc-rules-box > summary { cursor: pointer; font-size: 13px; padding: 4px 0 8px; color: var(--muted); }
+.cc-rules-box[open] > summary { color: inherit; }
+.cc-ws { background: rgb(220 60 60 / 22%); border-radius: 2px; }
 .cc-del { background: rgb(220 60 60 / 9%); color: #8a1c1c; padding: 0 8px; }
 .cc-add { background: rgb(30 150 90 / 10%); color: #0f5c35; padding: 0 8px; }
 [data-theme=dark] .cc-del { color: #f2a7a7; } [data-theme=dark] .cc-add { color: #9fe0b8; }

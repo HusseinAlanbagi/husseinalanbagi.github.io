@@ -1,7 +1,7 @@
 {
- "v": "d21eca04ba",
+ "v": "5323527702",
  "files": {
-  "app.css": "f73b0bf7b2",
+  "app.css": "966eaec49f",
   "core.js": "3df4f1578b",
   "pdfwin.js": "331affa1f3",
   "engine-worker.js": "76f66486ad",
@@ -9,7 +9,7 @@
   "equation/index.html": "02c6beaf13",
   "modules/autocomplete.js": "615a01357a",
   "modules/brackets.js": "fcf3ac5868",
-  "modules/code-clean.js": "12b82576d5",
+  "modules/code-clean.js": "e8fca610cf",
   "modules/dark-mode.js": "fbf1483daf",
   "modules/dynare.js": "9c0dd5c087",
   "modules/equation-editor.js": "89fa0ec3ca",
