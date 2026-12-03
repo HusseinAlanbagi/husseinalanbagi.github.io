@@ -414,6 +414,7 @@ const app = {
   compile: () => runCompile(), compileWith, get partialPdf() { return partialPdf; }, get lastResult() { return lastResult; },
   // page starts in a file from the last compile, with the length of that file's text when it was compiled
   pageStarts: (file) => sync && lastResult?.sizes ? { lines: pageStarts(sync, file), size: lastResult.sizes[file] } : null,
+  packages: { tidy, duplicates, clashes },     // for modules (the code cleaner runs Tidy packages)
   goto, setProblems(source, list) { problems.set(source, list); if (!list.length) problems.delete(source); renderProblems(); },
 };
 const modules = createModuleHost(app);

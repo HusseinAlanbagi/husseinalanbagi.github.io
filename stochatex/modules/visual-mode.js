@@ -741,6 +741,8 @@ export default {
       ignoreEvent() { return true; }
       get estimatedHeight() { return this.s.el.offsetHeight || 56; }
     }
+    let CC = null; import('./lib/code-clean.js').then(m => { CC = m; }).catch(() => {});
+    const cleanOnDone = () => { try { if (localStorage.getItem('tb:mod:code-clean') === 'false') return false; const v = localStorage.getItem('tb:m:code-clean:eqOnDone'); return v == null ? true : JSON.parse(v) !== false; } catch { return true; } };
     const autoSizeOn = () => { try { return JSON.parse(localStorage.getItem('olve-autosize') || 'false') === true; } catch { return false; } };
     // small line icons for the in-place editor bar
     const ICO = { pen: 'M4 20h4L19 9l-4-4L4 16z M14 6l4 4', copy: 'M9 9h10v10H9z M5 15V5h10', chev: 'M6 9l6 6 6-6', code: 'M8 7l-5 5 5 5 M16 7l5 5-5 5 M13.500 5l-3 14', hash: 'M5 9h14 M5 15h14 M10 4L8 20 M16 4l-2 16',
@@ -1299,7 +1301,7 @@ export default {
         idChips.replaceChildren(...kids);
       };
       const el = h(display ? 'div' : 'span', { class: display ? 'vz-edit' : 'vz-edit vz-edit-i' }, mf, tag, ...(display ? [h('div', { class: 'vz-edit-head' }, idChips, bar), fmtBar] : [fmtBar, bar]));
-      const sess = session = { el, mf, model, view, base: null, orig: model.body };
+      const sess = session = { el, mf, model, view, base: null, orig: model.body, src0: view.state.sliceDoc(it.from, it.to), kind0: it.kind };
       // no visible editor (setting eqQuiet, on by default): no frame, the bars only while the pointer is on the
       // equation or part of it is selected; → / ← at its ends leave it into the text, as in prose
       if (quietEdit()) el.classList.add('vz-quiet');
@@ -1422,6 +1424,12 @@ export default {
           view.dispatch({ changes: { from: a, to: b2 }, userEvent: 'delete' });
           ctx.ui.toast(h('span', {}, 'Empty equation removed. ', h('button', { class: 'small', onClick: (ev) => { ev.target.closest('.toast')?.remove(); ctx.cm.undo ? ctx.cm.undo(view) : document.execCommand('undo'); } }, 'Undo')), '', 6000);
         }
+      }
+      // round 13: an equation that was changed is written with the code cleaner's equation rules on Done
+      // (braces that do nothing, spacing, one row per line, lined-up &); an untouched one keeps its source exactly
+      if (!empty && ed && sess.kind0 === 'dmath' && CC && cleanOnDone()) {
+        const it = view.state.field(field, false)?.p.items.find(y => y.from === ed.from && y.kind === 'dmath');
+        if (it) { const src = view.state.sliceDoc(it.from, it.to); if (src !== sess.src0) { const n = CC.cleanEquation(src, { autoSize: autoSizeOn() }); if (n && n !== src) view.dispatch({ changes: { from: it.from, to: it.to, insert: n }, userEvent: 'input.clean' }); } }
       }
       if (focus) view.focus();
     }

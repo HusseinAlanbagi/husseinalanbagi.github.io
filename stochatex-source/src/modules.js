@@ -17,6 +17,7 @@ export function createModuleHost(app) {
       compile: { run: app.compile, runWith: (files, label) => app.compileWith(files, label), partial: () => app.partialPdf, last: () => app.lastResult, pageStarts: (file) => app.pageStarts(file) },
       pdf: app.pdf,
       goto: app.goto,
+      packages: app.packages,
       problems: { set: (list) => app.setProblems(id, list), clear: () => app.setProblems(id, []) },
       on: (name, fn) => track(app.events.on(name, fn)),
       settings: { get: (k, d) => prefs.get(`m:${id}:${k}`, d), set: (k, v) => prefs.set(`m:${id}:${k}`, v) },

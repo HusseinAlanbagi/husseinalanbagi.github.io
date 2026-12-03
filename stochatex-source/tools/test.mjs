@@ -97,6 +97,20 @@ await test('clean-up: safe rules as in the equation editor; left-right pairs onl
   assert.equal(C.cleanTeX('\\left( a+b \\right)', { all: true }).text, '( a+b )');
   assert.equal(C.cleanTeX('\\text{a  b} + \\label{x_{1}}').text, '\\text{a  b} + \\label{x_{1}}');
 });
+await test('clean the code: layout and equations, protected parts kept, a second run changes nothing', async () => {
+  const CC = await import(path.join(app, 'modules/lib/code-clean.js'));
+  const verb = '\\begin{verbatim}\n  a  {}  x_{t}  \n\\end{verbatim}', iff = '\\iffalse\n x_{t}  =  {}\n\\fi';
+  const t = `\\begin{document}\nA  b.   \n\n\n\\begin{align}\ny_{t}&=c_{t} \\\\ k_{t+1}&=x\\label{eq:k}\n\\end{align}\n${verb}\n${iff}\n% x  {y}\n\\section{B}\n\\end{document}`;
+  const r = CC.cleanCode(t);
+  assert.ok(r.text.includes(verb) && r.text.includes(iff) && r.text.includes('% x  {y}'));
+  assert.match(r.text, /A b\.\n\n\\begin\{align\}\n  y_t     &= c_t \\\\\n  k_\{t\+1\} &= x \\label\{eq:k\}\n\\end\{align\}/);
+  assert.match(r.text, /\\fi\n\n% x  \{y\}\n\\section\{B\}/);   // the blank line goes above the comment that belongs to the heading
+  assert.equal(CC.cleanCode(r.text).text, r.text);
+  assert.equal(CC.cleanEquation('\\begin{equation}\n  z_{t}={w}+1\n\\end{equation}'), '\\begin{equation}\n  z_t = w + 1\n\\end{equation}');
+  assert.equal(CC.cleanEquation('\\[ \\mleft(a\\mright) \\]'), '\\[ \\left(a\\right) \\]');
+  const a = 'a\n b \nc', bb = 'a\nb\nc\nd', hs = CC.lineDiff(a, bb);
+  assert.equal(CC.applyHunks(a, bb, hs, () => true), bb); assert.equal(CC.applyHunks(a, bb, hs, () => false), a);
+});
 await test('published files carry versions (stamp)', () => {
   const ix = fs.readFileSync(path.join(app, 'index.html'), 'utf8');
   assert.match(ix, /app\.css\?v=[0-9a-f]{10}/); assert.match(ix, /core\.js\?v=[0-9a-f]{10}/); assert.match(ix, /<script type="importmap">/);
