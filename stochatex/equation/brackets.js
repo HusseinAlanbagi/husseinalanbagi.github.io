@@ -412,5 +412,38 @@
     for (const t of texts) for (const x of (t || '').matchAll(/\\(?:[a-zA-Z]*ref)\*?\s*\{([^}]*)\}/g)) for (const k of x[1].split(',')) { const kk = k.trim(); if (kk in n) n[kk]++; }
     return n;
   }
-  window.StochaBrackets = { dropEmptyScripts, shortcutsFor, activeShortcuts, KEEP_SC, unnumberPlan, refCounts, stackAccents, unstackAccents, tidySigns, autoSize: autoSizeBrackets, flipInText, flipInField, BIG, setupField, removeStructure, structureAt, wholeStructure, balancedGroup };
+  // ---- functions (round 13): ln, log, exp, sin … put on the selection the way an economist writes them:
+  // one symbol (with its accent and scripts) gets no brackets (\ln C_t, \ln \bar{C}), anything longer gets
+  // growing brackets (\ln\left(1+r_t\right)); with nothing selected the name goes in and typing continues after it
+  const FUNCTIONS = [
+    ['\\ln', 'Natural log', 'ln natural log logarithm'], ['\\log', 'Log', 'log logarithm'], ['\\log_{#?}', 'Log to a base', 'log base logarithm'],
+    ['\\exp', 'Exponential', 'exp exponential e'], ['\\sin', 'Sine', 'sin sine'], ['\\cos', 'Cosine', 'cos cosine'], ['\\tan', 'Tangent', 'tan tangent'],
+    ['\\det', 'Determinant', 'det determinant'], ['\\sup', 'Supremum', 'sup supremum'], ['\\inf', 'Infimum', 'inf infimum'],
+    ['\\operatorname*{arg\\,max}_{#?}', 'Arg max over …', 'argmax arg max'], ['\\operatorname*{arg\\,min}_{#?}', 'Arg min over …', 'argmin arg min'],
+  ];
+  const ONE_SYMBOL = /^\s*(?:\\(?:hat|bar|tilde|widehat|widetilde|overline|dot|ddot|vec|check|breve|mathbb|mathcal|mathrm|mathbf|mathit|boldsymbol|bm)\s*\{(?:[^{}]|\{[^{}]*\})*\}|\\[A-Za-z]+|[A-Za-z]|\d+(?:\.\d+)?)(?:\s*[_^]\s*(?:\{(?:[^{}]|\{[^{}]*\})*\}|\\[A-Za-z]+|[A-Za-z0-9]))*(?:\s*')*\s*$/;
+  const BIG_OPS = /^\s*\\(?:sum|prod|int|frac|dfrac|tfrac|left|sqrt|max|min|lim|ln|log|exp)(?![A-Za-z])/;
+  function fnSimple(sel) { return ONE_SYMBOL.test(sel) && !BIG_OPS.test(sel); }
+  // the LaTeX for a function on a selection ('' = nothing selected)
+  function fnLatex(name, sel) {
+    const s = (sel || '').trim();
+    if (!s) return name + (/[A-Za-z]$/.test(name) ? ' ' : '');
+    if (fnSimple(s)) return name + (/^[A-Za-z0-9\\]/.test(s) && /[A-Za-z}]$/.test(name) ? ' ' : '') + s;
+    const already = /^\\left\(([\s\S]*)\\right\)$/.exec(s) || /^\(([\s\S]*)\)$/.exec(s);
+    return name + '\\left(' + (already ? already[1] : s) + '\\right)';
+  }
+  // in an equation field: on the selection, or the name alone at the cursor (a #? slot is selected to fill in)
+  function applyFn(mf, name) {
+    mf.focus();
+    const r = mf.selection?.ranges?.[0] || [mf.position, mf.position], a = Math.min(...r), b = Math.max(...r);
+    const sel = a === b ? '' : mf.getValue(a, b, 'latex'), tex = fnLatex(name, sel);
+    if (a !== b) mf.selection = { ranges: [[a, b]] };
+    mf.insert(tex, { format: 'latex', insertionMode: a === b ? 'insertAfter' : 'replaceSelection', selectionMode: tex.includes('#?') ? 'placeholder' : 'after' });
+  }
+  // in plain LaTeX text (the LaTeX box): returns [new text, caret]
+  function applyFnText(text, s0, e0, name) {
+    const t = fnLatex(name, text.slice(s0, e0)), slot = t.indexOf('#?'), out = t.replace('#?', '');
+    return [text.slice(0, s0) + out + text.slice(e0), s0 + (slot >= 0 ? slot : out.length)];
+  }
+  window.StochaBrackets = { FUNCTIONS, fnSimple, fnLatex, applyFn, applyFnText, dropEmptyScripts, shortcutsFor, activeShortcuts, KEEP_SC, unnumberPlan, refCounts, stackAccents, unstackAccents, tidySigns, autoSize: autoSizeBrackets, flipInText, flipInField, BIG, setupField, removeStructure, structureAt, wholeStructure, balancedGroup };
 })();

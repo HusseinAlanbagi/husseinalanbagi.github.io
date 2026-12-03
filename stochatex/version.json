@@ -1,12 +1,12 @@
 {
- "v": "47f0669149",
+ "v": "2b5b538a9a",
  "files": {
   "app.css": "f73b0bf7b2",
   "core.js": "02f590f9ad",
   "pdfwin.js": "331affa1f3",
   "engine-worker.js": "76f66486ad",
-  "equation/brackets.js": "d6c32e3ea6",
-  "equation/index.html": "760bd9030b",
+  "equation/brackets.js": "53d0969d95",
+  "equation/index.html": "720759628d",
   "modules/autocomplete.js": "615a01357a",
   "modules/brackets.js": "fcf3ac5868",
   "modules/dark-mode.js": "fbf1483daf",
@@ -28,7 +28,7 @@
   "modules/outline.js": "78e258e411",
   "modules/proofread.js": "b0c01daa8a",
   "modules/snippets.js": "86b5621dce",
-  "modules/visual-mode.js": "b233c93a06",
+  "modules/visual-mode.js": "9baa00fd42",
   "modules/word-count.js": "d8d5dff0a0"
  }
 }

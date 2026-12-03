@@ -748,13 +748,14 @@ export default {
       more: 'M5 12h.010 M12 12h.010 M19 12h.010', check: 'M5 12.500l4.500 4.500L19 7',
       dup: 'M8 8h11v11H8z M5 16V5h11 M13.500 11v5 M11 13.500h5', close: 'M6 6l12 12M18 6L6 18', palette: 'M6 18L12 4l6 14M8.500 12.500h7 M4 21h16', strike: 'M5 20L19 4 M8 8l8 8', link: 'M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1 M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1', listcheck: 'M4 5h16M4 12h10M4 19h7 M14 17.500l2.500 2.500L21 15', cut: 'M6 20a2.500 2.500 0 1 0 0-5 2.500 2.500 0 0 0 0 5z M18 20a2.500 2.500 0 1 0 0-5 2.500 2.500 0 0 0 0 5z M7.800 15.700 17 4 M16.200 15.700 7 4',
       ubrace: 'M3 7c0 3 2 4.500 4.500 4.500h2.500c1.300 0 2 1 2 3 0-2 .700-3 2-3h2.500C19 11.500 21 10 21 7', obrace: 'M3 17c0-3 2-4.500 4.500-4.500h2.500c1.300 0 2-1 2-3 0 2 .700 3 2 3h2.500c2.500 0 4.500 1.500 4.500 4.500',
-      frac: 'M9 3h6v5H9z M5 12h14 M9 16h6v5H9z', sqrt: 'M3 13h3l3 7 4-16h8', box: 'M4 6h16v12H4z', slot: 'M7 6h10v12H7z',
+      frac: 'M9 3h6v5H9z M5 12h14 M9 16h6v5H9z', wrap: 'M4 6h16 M4 12h13a3 3 0 0 1 0 6h-4 M15 16l-2 2 2 2 M4 18h5', sqrt: 'M3 13h3l3 7 4-16h8', box: 'M4 6h16v12H4z', slot: 'M7 6h10v12H7z',
       rowAbove: 'M4 13h16v7H4z M12 3v7 M9 6l3-3 3 3', rowBelow: 'M4 4h16v7H4z M12 21v-7 M9 18l3 3 3-3', colLeft: 'M13 4h7v16h-7z M3 12h7 M6 9l-3 3 3 3', colRight: 'M4 4h7v16H4z M21 12h-7 M18 9l3 3-3 3',
       delRow: 'M4 9h16v6H4z M9 4l6 0 M8 19l8 0', delCol: 'M9 4h6v16H9z M4 9v6 M20 9v6',
       alL: 'M4 6h16 M4 10h10 M4 14h16 M4 18h10', alC: 'M4 6h16 M7 10h10 M4 14h16 M7 18h10', alR: 'M4 6h16 M10 10h10 M4 14h16 M10 18h10',
       merge: 'M3 6h18v12H3z M8 12h8 M10 10l-2 2 2 2 M14 10l2 2-2 2', copyTable: 'M8 8h13v13H8z M8 12.5h13 M8 17h13 M12.5 8v13 M4 16V4h12', sparkle: 'M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z M19 15l.7 1.8 1.8.7-1.8.7L19 20l-.7-1.8-1.8-.7 1.8-.7z', split: 'M3 6h18v12H3z M12 6v12', table: 'M3 5h18v14H3z M3 10h18 M3 15h18 M9 5v14 M15 5v14' };
     const ico = (n, size = 14) => { const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('width', size); svg.setAttribute('height', size); svg.setAttribute('fill', 'none'); svg.setAttribute('stroke', 'currentColor'); svg.setAttribute('stroke-width', n === 'more' ? '3' : '1.8'); svg.setAttribute('stroke-linecap', 'round'); svg.setAttribute('stroke-linejoin', 'round'); svg.setAttribute('aria-hidden', 'true'); const p = document.createElementNS('http://www.w3.org/2000/svg', 'path'); p.setAttribute('d', ICO[n]); svg.append(p); return svg; };
     // the symbol picker: [LaTeX, what it looks like, words to find it by]
+    const SYM_ALIAS = { ln: 'natural log logarithm', log: 'logarithm', exp: 'exponential', partial: 'derivative', infty: 'infinity', sum: 'sigma total', prod: 'product pi', int: 'integral', leq: 'less or equal', geq: 'greater or equal', neq: 'not equal', approx: 'approximately', propto: 'proportional' };
     const SYM_GROUPS = [
       ['Greek', 'alpha α|beta β|gamma γ|delta δ|epsilon ϵ|varepsilon ε|zeta ζ|eta η|theta θ|vartheta ϑ|iota ι|kappa κ|lambda λ|mu μ|nu ν|xi ξ|pi π|rho ρ|sigma σ|tau τ|upsilon υ|phi ϕ|varphi φ|chi χ|psi ψ|omega ω'],
       ['Capital Greek', 'Gamma Γ|Delta Δ|Theta Θ|Lambda Λ|Xi Ξ|Pi Π|Sigma Σ|Upsilon Υ|Phi Φ|Psi Ψ|Omega Ω'],
@@ -762,7 +763,7 @@ export default {
       ['Relations', 'leq ≤|geq ≥|neq ≠|approx ≈|equiv ≡|sim ∼|simeq ≃|propto ∝|ll ≪|gg ≫|in ∈|notin ∉|subset ⊂|subseteq ⊆|supset ⊃|perp ⊥|mid ∣|coloneqq ≔'],
       ['Arrows', 'to →|leftarrow ←|leftrightarrow ↔|Rightarrow ⇒|Leftarrow ⇐|Leftrightarrow ⇔|mapsto ↦|uparrow ↑|downarrow ↓|nearrow ↗|searrow ↘|longrightarrow ⟶'],
       ['Other', 'forall ∀|exists ∃|neg ¬|land ∧|lor ∨|emptyset ∅|ell ℓ|hbar ℏ|prime ′|ldots …|cdots ⋯|vdots ⋮|ddots ⋱|mathbb{R} ℝ|mathbb{N} ℕ|mathbb{Z} ℤ|mathbb{E} 𝔼|mathbb{P} ℙ|degree °|star ⋆|dagger †|top ⊤'],
-    ].map(([name, list]) => [name, list.split('|').map(e => { const [cmd, glyph] = e.split(' '); return { tex: cmd === 'degree' ? '^{\\circ}' : '\\' + cmd, glyph, find: cmd.replace(/mathbb\{(\w)\}/, 'mathbb $1 blackboard') }; })]);
+    ].map(([name, list]) => [name, list.split('|').map(e => { const [cmd, glyph] = e.split(' '); return { tex: cmd === 'degree' ? '^{\\circ}' : '\\' + cmd, glyph, find: cmd.replace(/mathbb\{(\w)\}/, 'mathbb $1 blackboard') + (SYM_ALIAS[cmd] ? ' ' + SYM_ALIAS[cmd] : '') }; })]);
     // the steady state of one display equation, inserted below it as an unnumbered copy (labels and model marks left out)
     function steadyBelow(v, from, mark) {
       const items = (v.state.field(field, false)?.p || parse(v.state.doc.toString())).items;       // also with Visual off
@@ -896,6 +897,8 @@ export default {
       const recentSyms = [...recent.map(t => all.find(x => x.tex === t)).filter(Boolean), ...['\\beta', '\\sigma', '\\varepsilon', '\\alpha', '\\pi', '\\rho', '\\leq', '\\to'].map(t => all.find(x => x.tex === t)).filter(Boolean)]
         .filter((x, i, a) => a.findIndex(y => y.tex === x.tex) === i).slice(0, 8);
       const put = (tex) => () => { mf.focus(); mf.insert(tex + (/^\\[A-Za-z]+$/.test(tex) ? ' ' : ''), { format: 'latex' }); };
+      // ln, exp and the other functions: on the selection (no brackets around one symbol), or the name at the cursor
+      const fnOn = (name) => () => { if (window.StochaBrackets?.applyFn) window.StochaBrackets.applyFn(mf, name); else { mf.focus(); mf.insert(name + ' ', { format: 'latex' }); } };
       // lead / lag: every time index of the selection (or of the whole equation) moves by d periods
       const shiftT = (tex, d) => {
         const sh = (k) => { const n = k + d; return n === 0 ? 't' : n > 0 ? `t+${n}` : `t-${-n}`; };
@@ -914,8 +917,9 @@ export default {
           fb(h('span', {}, h('i', {}, 'x'), h('sub', { style: 'font-size: 9px' }, 't−1')), 'Lag: every time index one period back', onSel((t) => shiftT(t, -1))),
           fb(h('span', { class: 'vz-acc', 'data-acc': '¯' }, 'x'), 'Steady state: drop the time index and put a bar (one letter) or an overline (longer names) on it; E_t goes', onSel((t) => steadyState(t, { mark: 'auto', shocks: 'keep', multi: modelState.result?.multi || [] }))),
           sep(),
-          fb('ln', 'Natural log (\\ln)', wrap('\\ln\\left(#0\\right)')),
-          fb('exp', 'Exponential (\\exp)', wrap('\\exp\\left(#0\\right)')),
+          fb('ln', 'Natural log (\\ln): ln x on one symbol, ln( … ) on more; typing ln does the same', fnOn('\\ln'), 'fn-ln'),
+          fb('exp', 'Exponential (\\exp): exp x on one symbol, exp( … ) on more', fnOn('\\exp'), 'fn-exp'),
+          btn(h('span', { class: 'vz-fb', style: 'font: italic 13px var(--serif, serif)' }, 'f(x)'), 'Functions: ln, log, log to a base, exp, sin, cos, tan, det, sup, inf, arg max …', (b2) => ctx.ui.menu(b2, (window.StochaBrackets?.FUNCTIONS || []).map(([n, l]) => ({ label: `${l}  —  ${n.replace(/#\?/g, '□').replace('\\operatorname*{arg\\,max}', 'arg max').replace('\\operatorname*{arg\\,min}', 'arg min')}`, onClick: fnOn(n) })))),
           fb('∂', 'Partial derivative ∂f/∂x', wrap('\\frac{\\partial #0}{\\partial #?}')),
           fb('max', 'Maximum over something (\\max_{…})', wrap('\\max_{#?} #0'))),
         row(
@@ -932,7 +936,8 @@ export default {
       if (symPopEl) return closeSym();
       let recent = []; try { recent = JSON.parse(localStorage.getItem('stx-sym-recent') || '[]'); } catch {}
       const put = (sym) => {
-        mf.focus(); mf.insert(sym.tex + (/^\\[A-Za-z]+$/.test(sym.tex) ? ' ' : ''), { format: 'latex' });
+        if (/^\\(ln|log|exp)$/.test(sym.tex) && window.StochaBrackets?.applyFn) window.StochaBrackets.applyFn(mf, sym.tex);
+        else { mf.focus(); mf.insert(sym.tex + (/^\\[A-Za-z]+$/.test(sym.tex) ? ' ' : ''), { format: 'latex' }); }
         recent = [sym.tex, ...recent.filter(t => t !== sym.tex)].slice(0, 12); try { localStorage.setItem('stx-sym-recent', JSON.stringify(recent)); } catch {}
       };
       const all = SYM_GROUPS.flatMap(g => g[1]);
@@ -1050,21 +1055,59 @@ export default {
       view.dispatch({ changes: { from: w.from, to: w.to, insert: x.kind === 'imath' ? '' : '' }, userEvent: 'delete.cut' });
       ctx.ui.toast('Cut the equation (with its environment). Paste it anywhere in the text; Ctrl+Z puts it back.');
     }
-    // rewrite an equation so it fits the printed page: equation + split, broken at + − =
-    function fitPage(x) {
-      const rows = splitRows(x.body.trim()); if (rows.length !== 1 || x.kind !== 'dmath') return ctx.ui.toast('Only single-line equations can be rewritten this way.', 'warn');
-      const ex = (rows[0].match(EXTRA) || []).join(' '), body = rows[0].replace(EXTRA, '').trim();
-      const macros = P().info.macros;
-      const avail = 62; // about the text width of a 12pt article, in ex
-      let parts = breakRow(unwrapBig(body, avail, macros), avail, macros) || breakRow(body, avail, macros);
-      if (!parts || parts.length < 2) return ctx.ui.toast('This equation has no good place to break (or it already fits).', 'warn');
-      const numbered = !x.env || !/\*$/.test(view.state.sliceDoc(x.from, x.from + 40).match(/^\\begin\{([^}]*)\}/)?.[1] || '') ? (x.env ? true : false) : false;
-      const env = x.env ? (numbered ? 'equation' : 'equation*') : 'equation*';
-      const next = `\\begin{${env}}${ex ? ex : ''}\n  \\begin{split}\n    ${parts.join(' \\\\\n    ')}\n  \\end{split}\n\\end{${env}}`;
-      const html = renderMath(`\\begin{split}${parts.join('\\\\')}\\end{split}`, true, macros, 0).html || '';
-      const pv = h('div', { class: 'vz-fitpv' }); pv.innerHTML = html;
-      ctx.ui.modal({ title: 'Make it fit the page', body: h('div', {}, h('p', { class: 'muted' }, 'The equation is broken over several lines in the source, so it also fits in the PDF:'), pv, h('pre', { class: 'vz-fitsrc' }, next)),
-        buttons: [{ label: 'Cancel' }, { label: 'Apply', primary: true, onClick: (m) => { m.close(); finishEdit(false); const it2 = P().items.find(y => y.from === x.from); if (it2) view.dispatch({ changes: { from: it2.from, to: it2.to, insert: next }, userEvent: 'input' }); } }] });
+    // wrap a long equation so it fits the printed page (round 13, the user: "an option on the floating bar that makes
+    // the equations wrap"). The source is rewritten, so the PDF wraps too:
+    //   one line (equation, \[ \], $$) → equation + split, broken at + − = (as "Make it fit the page" did);
+    //   align / align* / flalign → each row that is too long is broken into continuation rows (&\quad + …), and only
+    //   the last piece of a numbered row keeps its number and label (\nonumber on the others).
+    // Returns the new source, or a reason it cannot be wrapped.
+    function wrapPlan(x, avail = 62) {
+      if (x.kind !== 'dmath') return { why: 'Only display equations can be wrapped.' };
+      const macros = P().info.macros, rows = splitRows(x.body.trim());
+      const brk = (r) => breakRow(unwrapBig(r, avail, macros), avail, macros) || breakRow(r, avail, macros);
+      const head = view.state.sliceDoc(x.from, x.from + 60).match(/^\\begin\{([^}]*)\}/)?.[1] || '';
+      if (/\\begin\{(split|multlined|aligned|gathered)\}/.test(x.body)) return { why: 'It is already broken over lines (split/aligned inside it).' };
+      if (rows.length === 1 && !/^(align|flalign|alignat|gather|multline)\*?$/.test(head)) {
+        const ex = (rows[0].match(EXTRA) || []).join(' '), body = rows[0].replace(EXTRA, '').trim();
+        if (widthEx(body.replace(/&/g, ''), macros) <= avail) return { why: 'It already fits the page.' };
+        const parts = brk(body); if (!parts || parts.length < 2) return { why: 'This equation has no good place to break (no top-level + − or =).' };
+        const env = x.env ? (x.numbered ? 'equation' : 'equation*') : 'equation*';
+        return { next: `\\begin{${env}}${ex ? ex : ''}\n  \\begin{split}\n    ${parts.join(' \\\\\n    ')}\n  \\end{split}\n\\end{${env}}`, lines: parts.length };
+      }
+      if (!/^(align|flalign)\*?$/.test(head)) return { why: `Long rows of a ${head || 'display'} environment cannot be wrapped automatically; open it in the full editor to break it by hand.` };
+      let lines = 0, changed = false;
+      const out = rows.map(r0 => {
+        const ex = (r0.match(EXTRA) || []).join(' '), r = r0.replace(EXTRA, '').trim();
+        if (!r || widthEx(r.replace(/&/g, ''), macros) <= avail) { lines++; return r0.trim(); }
+        const parts = brk(r); if (!parts || parts.length < 2) { lines++; return r0.trim(); }
+        changed = true; lines += parts.length;
+        const numbered = !/\*$/.test(head) && !/\\(nonumber|notag)(?![A-Za-z])/.test(ex);
+        // the first piece keeps its left side and its &; the rest are continuation rows (&\quad …)
+        return parts.map((t, i) => {
+          const last = i === parts.length - 1, own = t.trim();
+          return own + (last ? (ex ? ' ' + ex : '') : (numbered ? ' \\nonumber' : ''));
+        }).join(' \\\\\n  ');
+      });
+      if (!changed) return { why: 'Every row already fits the page.' };
+      return { next: `\\begin{${head}}\n  ${out.join(' \\\\\n  ')}\n\\end{${head}}`, lines };
+    }
+    function fitPage(x, quiet) {
+      const r = wrapPlan(x);
+      if (!r.next) { if (!quiet) ctx.ui.toast(r.why, 'warn'); return false; }
+      finishEdit(false);
+      const it2 = P().items.find(y => y.from === x.from && y.kind === 'dmath'); if (!it2) return false;
+      view.dispatch({ changes: { from: it2.from, to: it2.to, insert: r.next }, userEvent: 'input.wrap' });
+      if (!quiet) ctx.ui.toast(`Wrapped over ${r.lines} lines, in the PDF too. Ctrl+Z undoes it.`, '', 6000);
+      return true;
+    }
+    // every long display equation of the file, one undo step
+    function wrapAll() {
+      finishEdit(false);
+      const items = P().items.filter(y => y.kind === 'dmath'), changes = []; let n = 0;
+      for (const y of items) { const r = wrapPlan(y); if (r.next) { changes.push({ from: y.from, to: y.to, insert: r.next }); n++; } }
+      if (!n) return ctx.ui.toast('No equation in this file is too long for the page.');
+      view.dispatch({ changes, userEvent: 'input.wrap' });
+      ctx.ui.toast(`Wrapped ${n} long equation${n === 1 ? '' : 's'} so they fit the page, in the PDF too. Ctrl+Z undoes it.`, '', 7000);
     }
     function moreMenu(anchor) {
       const x = itemNow(); if (!x) return;
@@ -1079,7 +1122,7 @@ export default {
         ...(x.kind === 'dmath' ? [{ label: 'Write its steady state below', title: 'A copy below with the time subscripts dropped: \\bar{x} on one-letter variables, \\overline{mc} on longer names; E_t goes, shocks are 0', onClick: () => { finishEdit(true); steadyBelow(view, x.from, 'auto'); } },
           { label: 'Steady state below, with another mark…', onClick: (ev) => { finishEdit(true); ctx.ui.menu(ev?.currentTarget || document.querySelector('.vz-edit-bar') || document.body, [['bar', 'Bar on all   \\bar{x}'], ['overline', 'Overline on all   \\overline{x}'], ['hat', 'Hat   \\hat{x}'], ['tilde', 'Tilde   \\tilde{x}'], ['star', 'Star   x^{*}'], ['ss', 'Subscript   x_{ss}'], ['none', 'Only drop the t']].map(([m, l]) => ({ label: l, onClick: () => steadyBelow(view, x.from, m) }))); } }] : []),
         ...((getSess()?.model?.rows || 1) > 1 ? [{ label: 'Duplicate this row', onClick: () => duplicate(x, true) }] : []),
-        ...(x.kind === 'dmath' && !((getSess()?.model?.rows || 1) > 1) ? [{ label: 'Make it fit the page (PDF)…', title: 'Break it over lines in the source, so it fits the printed page too', onClick: () => fitPage(x) }] : []),
+        ...(x.kind === 'dmath' ? [{ label: 'Wrap it to fit the page', title: 'Break it over lines in the source, so it wraps in the PDF too (Ctrl+Z undoes it)', onClick: () => fitPage(x) }, { label: 'Wrap every long equation in this file', onClick: () => wrapAll() }] : []),
         '-',
         ...(!code && window.StochaBrackets?.structureAt(mf) ? [
           { label: 'Remove the brace/box, keep what is under it', onClick: () => window.StochaBrackets.removeStructure(mf, true) },
@@ -1186,7 +1229,7 @@ export default {
       }
       else { const m = /^\\boxed\{([\s\S]*)\}$/.exec(value.trim()); mf.value = m ? m[1] : `\\boxed{${value}}`; mf.dispatchEvent(new Event('input')); }
     }
-      return { copyText, copyQuick, copyMenu, copyImage, duplicate, cutEquation, fitPage, moreMenu, toggleNumber, deleteEq, editLabel, box };
+      return { copyText, copyQuick, copyMenu, copyImage, duplicate, cutEquation, fitPage, wrapAll, wrapPlan, moreMenu, toggleNumber, deleteEq, editLabel, box };
     }
     async function startEdit(view, it, at) {
       if (roNote(view)) return;
@@ -1219,6 +1262,7 @@ export default {
           h('span', { class: 'vz-bsep' }),
           btn(ico('hash'), 'Number: give it an equation number, or remove it', () => { const n = numbered0(); if (n) toggleNumber(n.x, !n.has); }),
           btn(ico('tag'), 'Label: add a \\label so you can refer to it with \\eqref (or rename it)', () => { const x = itemNow(); if (x) editLabel(x, ((x.body || '').match(/\\label\{([^}]*)\}/) || [])[1]); }),
+          btn(ico('wrap'), 'Wrap: break this long equation over lines so it fits the page, in the PDF too (Ctrl+Z undoes it)', () => { const x = itemNow(); if (x) fitPage(x); }, 'vz-wrapbtn'),
         ] : []),
         h('span', { class: 'vz-bsep' }),
         btn(ico('code'), 'LaTeX: show this equation’s LaTeX, with the same bars (Alt+click)', () => { const pos = view.state.field(editField)?.bodyFrom; finishEdit(true, pos); }),
@@ -1357,7 +1401,7 @@ export default {
         mf.insert(r[0] === r[1] ? `\\${cmd}{#0}` : `\\${cmd}{#@}`, { format: 'latex', selectionMode: 'placeholder' });
       }, true);
       const itemNow = () => { const ed = view.state.field(editField, false); return ed && view.state.field(field, false)?.p.items.find(x => x.from === ed.from && (x.kind === 'dmath' || x.kind === 'imath')); };
-      const { copyText, copyQuick, copyMenu, copyImage, duplicate, cutEquation, fitPage, moreMenu, toggleNumber, deleteEq, editLabel, box } = eqTools(view, mf, itemNow, () => session && session.mf === mf ? session : null, false);
+      const { copyText, copyQuick, copyMenu, copyImage, duplicate, cutEquation, fitPage, wrapAll, moreMenu, toggleNumber, deleteEq, editLabel, box } = eqTools(view, mf, itemNow, () => session && session.mf === mf ? session : null, false);
       view.dispatch({ effects: setEdit.of({ from: it.from, bodyFrom, bodyTo }) });
       // the paper's own \newcommand macros (MathLive takes them only once the field is on the page)
       requestAnimationFrame(() => { try { window.StochaBrackets?.setupField(mf, { note: (m) => ctx.ui.toast(m) }); } catch {} try { if (Object.keys(macros).length) { mf.macros = { ...mf.macros, ...macros }; mf.value = stack(model.field); } sess.base = tidyTeX(mf.getValue('latex')); mf.focus(); placeCaret(mf, at); } catch {} });
@@ -1423,6 +1467,8 @@ export default {
     }
     // web layout: a display equation wider than the column is broken at + − = (as an aligned block); if a piece
     // cannot be broken (a wide matrix, one long fraction), it is scaled down to fit
+    // how many px one ex is where the equation is drawn (MathJax gives widths in CSS ex)
+    const exPx = (node) => { const sp = document.createElement('span'); sp.style.cssText = 'position:absolute;visibility:hidden;width:100ex;height:0;padding:0;border:0'; node.append(sp); const w = sp.getBoundingClientRect().width / 100; sp.remove(); return w > 1 ? w : 8; };
     function fitMath(el, wd, view, cw) {
       const avail = (cw || el.clientWidth) - 4; if (avail < 80) return;
       const key = fitKey(wd, avail);
@@ -1434,9 +1480,9 @@ export default {
       let zoom = 0, fitted = false;
       const W = svg.getBoundingClientRect().width;
       if (W > avail + 1) {
-        const ex = parseFloat(svg.getAttribute('width')) || 0, pxPerEx = ex && !/%/.test(svg.getAttribute('width')) ? W / ex : (parseFloat(svg.style.minWidth) ? W / parseFloat(svg.style.minWidth) : 8);
+        const pxPerEx = exPx(svg.parentNode || el);   // a numbered equation's svg is 100% wide, so W / its ex width was too small (round 13: long align rows still overflowed)
         const it = wd.it, rows = it.rows || [{ tex: it.body, num: null }];
-        const tagW = rows.some(r => r.num) ? 4.5 : 0, availEx = avail / pxPerEx - tagW - 1;
+        const tagW = rows.some(r => r.num) ? 9 : 0, availEx = (avail / pxPerEx - tagW) * 0.96 - 1;   // the number and its gap take ~9ex; a little room for the align spacing
         let changed = false;
         const out = rows.map(r => { if (widthEx(r.tex.replace(/&/g, ''), wd.macros) <= availEx) return [{ tex: r.tex, num: r.num }]; const parts = breakRow(unwrapBig(r.tex.trim(), availEx, wd.macros), availEx, wd.macros) || breakRow(r.tex.trim(), availEx, wd.macros); if (!parts) return [{ tex: r.tex, num: r.num }]; changed = true; return parts.map((t, i) => ({ tex: t, num: i === parts.length - 1 ? r.num : null })); }).flat();
         if (changed) {
@@ -2942,6 +2988,7 @@ export default {
           btn(ico('cut'), 'Cut the whole equation (Ctrl+Z puts it back)', act((y) => { hbHide(); tools.cutEquation(y); })),
           btn(ico('trash'), 'Delete the equation (Ctrl+Z brings it back)', act((y) => { hbHide(); tools.deleteEq(y); })),
           btn(ico('dup'), 'Duplicate: a copy right below; its label gets a number', act((y) => { hbHide(); tools.duplicate(y, false); })),
+          ...(display ? [btn(ico('wrap'), 'Wrap: break this long equation over lines so it fits the page, in the PDF too (Ctrl+Z undoes it)', act((y) => { hbHide(); tools.fitPage(y); }), 'vz-wrapbtn')] : []),
           rowBtn,
           btn(ico('more'), 'More: edit, LaTeX, full editor, number, label, comment out, show in the PDF…', act((y, b0) => {
             const at = y.kind === 'dmath' ? (y.inner ?? y.from + 2) : y.from + 1;
@@ -2955,6 +3002,7 @@ export default {
               '-',
               { label: 'Comment out this equation', title: 'Left out of the PDF; the grey bar brings it back', onClick: () => { hbHide(); commentOut(v, { from: v.state.doc.lineAt(y.from).from, to: v.state.doc.lineAt(y.to).to }, 'equation'); } },
               { label: 'Show it in the PDF', hint: 'Ctrl+J', onClick: () => { hbHide(); v.dispatch({ selection: { anchor: at } }); ctx.ui.runCommand('core.showInPdf'); } },
+              ...(display ? [{ label: 'Wrap it to fit the page', hint: 'PDF too', onClick: () => { hbHide(); tools.fitPage(y); } }, { label: 'Wrap every long equation in this file', onClick: () => { hbHide(); tools.wrapAll(); } }] : []),
               ...(y.kind === 'imath' ? [{ label: 'Make it a display equation', onClick: () => { hbHide(); const [a0, z] = bodyRange(v.state, y); const t = v.state.sliceDoc(a0, z).trim(); v.dispatch({ changes: { from: y.from, to: y.to, insert: `\n\\[\n  ${t}\n\\]\n` }, userEvent: 'input.math' }); } }] : []),
               '-', { label: 'More equation tools…', onClick: () => tools.moreMenu(b0) }]);
           })));
