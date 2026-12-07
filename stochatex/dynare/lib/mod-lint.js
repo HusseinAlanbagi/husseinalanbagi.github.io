@@ -923,6 +923,15 @@ export function lintMod(source, { readFile, off = new Set() } = {}) {
     }
   }
 
+  // the commands the file runs, in order, with their options (for the title card's run line)
+  const cmdList = [];
+  for (const s of stmts) {
+    const h = s.toks[0]; if (s.block || !h || h.t !== 'id' || !COMMANDS[h.v] || isOp(s.toks[1], '=') || COMMANDS[h.v].expr) continue;
+    if (/^(varobs|external_function|model_options|prior|set_dynare_seed|set_time|options_)$/.test(h.v)) continue;
+    let opts = '';
+    if (isOp(s.toks[1], '(')) { const e = matchClose(s.toks, 1); const a = mapBack(macro, s.toks[1].from, s.toks[1].to), b = e > 0 ? mapBack(macro, s.toks[e].from, s.toks[e].to) : null; if (a && b) opts = source.slice(a.from, b.to).replace(/\s+/g, ''); }
+    cmdList.push({ name: h.v, text: h.v + (opts.length > 28 ? opts.slice(0, 26) + '…)' : opts) });
+  }
   const lags = [];
   for (const u of uses) if (u.lagFrom != null && !u.macro) { const m = mapBack(macro, u.lagFrom, u.lagTo); if (m) lags.push({ ...m, lag: u.lag }); }
   const mapList = (l) => l.map(x => ({ ...x, ...(mapBack(macro, x.from, x.to ?? x.from + 1) || { from: -1, to: -1 }) })).filter(x => x.from >= 0)
@@ -930,7 +939,10 @@ export function lintMod(source, { readFile, off = new Set() } = {}) {
   const outl = mapList(outline).map(o => { if (!o.eq) return o; const e = eqInfo.find(x => x.from === o.from); return e ? { ...o, label: `${e.n}${e.last > e.n ? '–' + e.last : ''}. ${e.desc || o.label}` } : o; });
   return {
     diagnostics: out, symbols, lags, blocks: mapList(blocks), outline: header ? [{ kind: 'title', label: header.title || 'Title', from: header.from }, ...outl] : outl, header, macro, labels, equations: eqInfo, sections, rows,
-    stats: { equations: nEq, endogenous: endo.length, shocks: exo.length, parameters: params.length },
+    stats: { equations: nEq, endogenous: endo.length, shocks: exo.length, parameters: params.length,
+      missingValues: params.filter(p => !assignedParams.has(p) && (inModel.has(p) || usedAnywhere.has(p))).length,
+      estimated: stmts.filter(s => s.block === 'estimated_params' && s.toks.length && !s.closes && !s.opens).length },
+    commands: cmdList,
   };
 }
 
@@ -968,7 +980,8 @@ export function parseHeader(source) {
     if (f && FIELD_KEYS.test(f[1].trim())) {
       const k = f[1].trim();
       if (/^title$/i.test(k) && !h.title) { h.title = f[2].trim(); h.titleFrom = textFrom + t.indexOf(f[2]); continue; }
-      h.fields.push({ key: k[0].toUpperCase() + k.slice(1), value: f[2].trim(), from: textFrom + t.lastIndexOf(f[2]), line: l.from });
+      const v = f[2].trim();
+      h.fields.push({ key: k[0].toUpperCase() + k.slice(1), value: v, from: v ? textFrom + t.lastIndexOf(v) : (l.ruleAfter ? textFrom + t.length : l.to), line: l.from });
       continue;
     }
     if (!h.title) { h.title = t; h.titleFrom = textFrom; continue; }

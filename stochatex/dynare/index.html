@@ -7,7 +7,7 @@
 <meta name="description" content="A light editor for Dynare .mod files, part of StochaTeX: colours, autocomplete and checks as you type. Runs in your browser; your files stay on your computer.">
 <link rel="icon" type="image/svg+xml" href="../favicon.svg">
 <link rel="stylesheet" href="../app.css?v=966eaec49f">
-<link rel="stylesheet" href="notepad.css?v=f2b2cad883">
+<link rel="stylesheet" href="notepad.css?v=bbe2e3b9ec">
 <script>
 // the theme before anything is drawn (the same setting as StochaTeX's Appearance)
 try { const t = JSON.parse(localStorage.getItem('tb:m:dark-mode:theme') || '"system"'); document.documentElement.dataset.theme = t === 'system' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : t; } catch {}
@@ -39,6 +39,6 @@ try { const t = JSON.parse(localStorage.getItem('tb:m:dark-mode:theme') || '"sys
   <span class="dp-legend" title="Colours of the names you declared"><i class="k-endo"></i>variable <i class="k-exo"></i>shock <i class="k-param"></i>parameter <i class="k-local"></i>#local</span>
   <span class="dp-ver" title="The checks are StochaTeX's own reading of the file; Dynare has the final word">Checks for Dynare 7.1 / 7.2</span>
 </footer>
-<script type="module" src="notepad.js?v=166755a7e7"></script>
+<script type="module" src="notepad.js?v=6130b4f253"></script>
 </body>
 </html>

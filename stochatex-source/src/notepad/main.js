@@ -45,6 +45,9 @@ function applyTheme() {
   for (const [k, v] of Object.entries(dark ? DARK : LIGHT)) { if (b >= 100) root.style.removeProperty(k); else root.style.setProperty(k, dark ? mix(v, '#000000', x * 0.9) : mix(v, k === '--paper' ? '#ece6da' : '#c9c3b6', x * 0.85)); }
 }
 applyTheme();
+// how strong comments look: light, medium (the default) or dark; italic or not
+function applyComments() { const r = document.documentElement; r.dataset.comment = prefs.get('comments', 'medium'); r.dataset.commentItalic = String(prefs.get('commentItalic', true)); }
+applyComments();
 addEventListener('storage', (e) => { if (e.key && e.key.startsWith('tb:m:dark-mode:')) applyTheme(); });
 matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', applyTheme);
 
@@ -89,7 +92,7 @@ const modMode = {
 };
 const modLang = StreamLanguage.define(modMode);
 const style = HighlightStyle.define([
-  { tag: t.keyword, color: 'var(--dy-kw)', fontWeight: '600' }, { tag: t.comment, color: 'var(--syn-comment)', fontStyle: 'italic' },
+  { tag: t.keyword, color: 'var(--dy-kw)', fontWeight: '600' }, { tag: t.comment, color: 'var(--dp-comment)', fontStyle: 'var(--dp-comment-style)' },
   { tag: [t.string, t.special(t.string)], color: 'var(--syn-arg)' }, { tag: t.number, color: 'var(--syn-math)' },
   { tag: t.meta, color: '#a0527a', fontWeight: '500' }, { tag: t.propertyName, color: 'var(--dy-opt)' }, { tag: t.atom, color: 'var(--dy-opt)', fontStyle: 'italic' },
   { tag: t.function(t.variableName), color: 'var(--ink)', fontWeight: '500' }, { tag: [t.bracket, t.operator, t.punctuation], color: 'var(--syn-brace)' },
@@ -238,7 +241,7 @@ function descChange(view, target, text) {
   const doc = view.state.doc, src = doc.toString(), r = cur?.result; if (!r) return null;
   const clean = text.replace(/\s+/g, ' ').trim();
   const rep = (from, to, insert) => ({ from, to, insert });
-  if (target.range) { if (src.slice(target.range.from, target.range.to) !== target.range.was) return null; return rep(target.range.from, target.range.to, clean); }
+  if (target.range) { if (src.slice(target.range.from, target.range.to) !== target.range.was) return null; const sp = !target.range.was && src[target.range.from - 1] === ':' ? ' ' : ''; return rep(target.range.from, target.range.to, sp + clean); }
   if (target.eq) {
     const e = target.eq;
     if (e.descRange) { if (src.slice(e.descRange.from, e.descRange.to) !== (e.descFrom === 'tag' ? e.desc : src.slice(e.descRange.from, e.descRange.to))) return null; return rep(e.descRange.from, e.descRange.to, e.descFrom === 'tag' ? clean.replace(/'/g, "''") : clean); }
@@ -345,31 +348,93 @@ class RowWidget extends WidgetType {
   }
   ignoreEvent(e) { return !!(e.target && e.target.closest && e.target.closest('.ds.ed, .dp-desc-in')); }
 }
-// the title section at the top of the file, shown as a title card; each piece is edited where it is shown
+// the title section at the top of the file, shown as a title card: title and status, a byline (author · university ·
+// date · Dynare), the description (two lines, then "Show all"), other fields, live facts about the model, the command
+// to run it with Copy, "Add a field" and when it was saved. What is written lives in the comment block and is edited
+// on the card; the facts and the status are worked out from the file.
+const BYLINE = [/^(authors?|names?|by)$/i, /^(university|universities|institution|affiliation|department|faculty|school)$/i, /^(date|created|updated|last updated)$/i, /^dynare$/i];
+const FIELD_CHOICES = ['Author', 'University', 'Date', 'Dynare', 'Email', 'Version', 'Notes', 'Calibration', 'Data'];
+const openDesc = new Set();       // title cards showing every description line (by tab)
+const hhmm = (t) => { const d = new Date(t); return d.getHours().toString().padStart(2, '0') + ':' + d.getMinutes().toString().padStart(2, '0'); };
+function titleInfo(result) {
+  const tab = cur, ds = result.diagnostics || [];
+  const dirty = tab ? view.state.doc.toString() !== tab.saved : false;
+  const where = !tab ? '' : tab.kind === 'folder' ? `in ${folder.dir?.name || 'the folder'}` : tab.kind === 'project' ? 'in the StochaTeX project' : tab.kind === 'file' ? 'to the file' : '';
+  return {
+    file: tab?.name || 'model.mod', open: tab ? openDesc.has(tab.key) : false,
+    saved: !tab ? '' : dirty ? 'Not saved' : tab.kind === 'new' ? 'Not saved yet' : `Saved${tab.savedAt ? ' at ' + hhmm(tab.savedAt) : ''} ${where}`.trim(),
+    errors: ds.filter(d => d.severity === 'error').length, slips: ds.filter(d => d.severity === 'warning').length,
+    first: (ds.find(d => d.severity === 'error') || ds.find(d => d.severity === 'warning'))?.from ?? null,
+    stats: result.stats, commands: (result.commands || []).map(c => c.text),
+  };
+}
 class TitleCard extends WidgetType {
-  constructor(hd) { super(); this.hd = hd; this.key = JSON.stringify(hd); }
+  constructor(hd, info) { super(); this.hd = hd; this.info = info; this.key = JSON.stringify([hd, info]); }
   eq(o) { return o.key === this.key; }
   toDOM(view) {
-    const hd = this.hd;
-    const ed = (cls, text, from, placeholder) => {
-      const el = h('div', { class: cls + ' ed' + (text ? '' : ' none'), title: 'Click to edit', 'data-empty': placeholder }, text || '');
+    const hd = this.hd, info = this.info, st = info.stats || {};
+    const ed = (tag, cls, text, from, placeholder, key) => {
+      const el = h(tag, { class: cls + ' ed' + (text ? '' : ' none'), title: 'Click to edit', 'data-empty': placeholder, 'data-key': key || null }, text || '');
       el.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); if (!el.classList.contains('editing')) editCell(view, el, text, { range: { from, to: from + (text || '').length, was: text || '' } }); });
       return el;
     };
+    const stop = (fn) => (e) => { e.preventDefault(); e.stopPropagation(); fn(e); };
+    // byline: the first author, university, date and Dynare fields, in that order; the other fields below
+    const by = [], used = new Set();
+    for (const re of BYLINE) { const f = hd.fields.find(x => re.test(x.key) && !used.has(x)); if (f) { used.add(f); by.push(f); } }
+    const others = hd.fields.filter(f => !used.has(f));
+    const byline = by.length ? h('div', { class: 'by' }, ...by.flatMap((f, i) => [i ? h('span', { class: 'dot' }, '·') : null, /^dynare$/i.test(f.key) ? h('span', {}, 'Dynare ') : null, ed('span', 'bv', f.value, f.from, f.key.toLowerCase(), f.key)])) : null;
+    // status: errors, slips, or ready
+    const status = info.errors ? ['err', `${info.errors} error${info.errors > 1 ? 's' : ''}`] : info.slips ? ['warn', `${info.slips} slip${info.slips > 1 ? 's' : ''}`] : ['ok', '✓ Ready to run'];
+    const chip = h('button', { class: 'st ' + status[0], title: info.first != null ? 'Go to the first problem' : 'StochaTeX’s checks found nothing; Dynare has the final word',
+      onMousedown: stop(() => { if (info.first != null) { view.dispatch({ selection: { anchor: info.first }, scrollIntoView: true }); view.focus(); } }) }, status[1]);
+    // the description: two lines, then "Show all"
+    const many = hd.desc.length > 2, shown = many && !info.open ? hd.desc.slice(0, 2) : hd.desc;
+    const desc = h('div', { class: 'dsc' }, ...shown.map(d => ed('div', 'dl', d.text, d.from, '')),
+      many ? h('button', { class: 'lnk', onMousedown: stop(() => { if (!cur) return; openDesc.has(cur.key) ? openDesc.delete(cur.key) : openDesc.add(cur.key); refreshTitle(); }) }, info.open ? 'Show less' : `Show all ${hd.desc.length} lines`) : null);
+    // facts worked out from the file
+    const tile = (n, l, cls = '', title = '') => h('div', { class: 'tile ' + cls, title }, h('div', { class: 'n' }, n), h('div', { class: 'l' }, l));
+    const balanced = st.equations === st.endogenous;
+    const facts = h('div', { class: 'facts' },
+      tile(`${st.equations} ${balanced ? '=' : '≠'} ${st.endogenous}`, balanced ? 'equations = variables' : 'equations ≠ variables', balanced ? 'ok' : 'err', 'Model equations against variables declared with var'),
+      tile(String(st.shocks), st.shocks === 1 ? 'shock' : 'shocks'),
+      tile(String(st.parameters), !st.parameters ? 'parameters' : st.missingValues ? `parameters, ${st.missingValues} without a value` : 'parameters, all set', st.missingValues ? 'warn' : ''),
+      st.estimated ? tile(String(st.estimated), 'estimated') : null);
+    // how to run it
+    const base = info.file.replace(/\.mod$/i, ''), cmd = `dynare ${base}`;
+    const copy = h('button', { class: 'cp', title: 'Copy the command for MATLAB', onMousedown: stop(() => { navigator.clipboard?.writeText(cmd).then(() => toast(`Copied: ${cmd}`), () => toast(cmd)); }) }, icon('files', 13), 'Copy');
+    const run = h('div', { class: 'run' }, h('span', { class: 'lb' }, 'Run'), h('code', {}, cmd), copy,
+      h('span', { class: 'rn' }, info.commands.length ? 'runs: ' + info.commands.join(' · ') : 'runs nothing yet: add stoch_simul, steady …'));
+    // other fields, "Add a field", saved
+    const extra = others.length ? h('div', { class: 'fl' }, ...others.flatMap(f => [h('span', { class: 'k' }, f.key), ed('span', 'v', f.value, f.from, 'add', f.key)])) : null;
+    const add = h('button', { class: 'add', onMousedown: stop((e) => addField(view, hd, e.currentTarget)) }, '+ Add a field');
     return h('div', { class: 'dp-title-card' },
-      ed('tt', hd.title, hd.titleFrom, 'Title of the model'),
-      ...hd.desc.map(d => ed('dl', d.text, d.from, '')),
-      hd.fields.length ? h('div', { class: 'fl' }, ...hd.fields.flatMap(f => [h('span', { class: 'k' }, f.key), ed('v', f.value, f.from, 'add')])) : null,
-      h('button', { class: 'raw', title: 'Edit the comment lines themselves', onMousedown: (e) => { e.preventDefault(); e.stopPropagation(); view.dispatch({ selection: { anchor: hd.titleFrom ?? hd.from } }); view.focus(); } }, 'Edit as text'));
+      h('div', { class: 'top' }, h('div', { class: 'tw' }, ed('div', 'tt', hd.title, hd.titleFrom, 'Title of the model'), byline), chip),
+      desc, extra, facts, run,
+      h('div', { class: 'foot' }, add, h('span', { class: 'sv' }, info.saved), h('span', { class: 'sp' }),
+        h('button', { class: 'raw', title: 'Edit the comment lines themselves', onMousedown: stop(() => { view.dispatch({ selection: { anchor: hd.titleFrom ?? hd.from } }); view.focus(); }) }, 'Edit as text')));
   }
   ignoreEvent() { return true; }
+}
+function refreshTitle() { if (cur?.result) view.dispatch({ effects: setRows.of({ rows: cur.result.rows, result: cur.result }) }); }
+function addField(view, hd, anchor) {
+  const have = new Set(hd.fields.map(f => f.key.toLowerCase()));
+  const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'], d = new Date();
+  const value = { Date: `${d.getDate()} ${months[d.getMonth()]} ${d.getFullYear()}`, Dynare: '7.2' };
+  menu(anchor, [{ heading: 'Add a field' }, ...FIELD_CHOICES.filter(k => !have.has(k.toLowerCase())).map(k => ({ label: k, onClick: () => {
+    // a new comment line just above the closing rule (or above the last line, when the rule ends it)
+    const doc = view.state.doc, closing = doc.lineAt(Math.min(hd.to, doc.length));
+    const at = closing.from;
+    view.dispatch({ changes: { from: at, insert: `// ${k}: ${value[k] || ''}\n` }, userEvent: 'input.title' });
+    setTimeout(() => { const el = document.querySelector(`.dp-title-card [data-key="${k}"]`); if (el) el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); }, 700);
+  } })), ...(FIELD_CHOICES.every(k => have.has(k.toLowerCase())) ? [{ label: 'Every field is there', disabled: true, onClick: () => {} }] : [])]);
 }
 const FAINT_LINE = Decoration.line({ class: 'dp-faint-line' });
 function rowDecorations(state, rows, result) {
   if (viewMode() === 'plain' || !result) return Decoration.none;
   const doc = state.doc, sel = state.selection.ranges, text = doc.toString(), out = [];
   const hd = result.header;
-  if (hd && hd.to <= doc.length && !sel.some(x => x.head >= hd.from && x.head <= hd.to || x.anchor >= hd.from && x.anchor <= hd.to)) out.push(Decoration.replace({ widget: new TitleCard(hd), block: true }).range(hd.from, hd.to));
+  if (hd && hd.to <= doc.length && !sel.some(x => x.head >= hd.from && x.head <= hd.to || x.anchor >= hd.from && x.anchor <= hd.to)) out.push(Decoration.replace({ widget: new TitleCard(hd, titleInfo(result)), block: true }).range(hd.from, hd.to));
   if (viewMode() !== 'columns' || !rows?.length) return Decoration.set(out, true);
   const raw = (r) => sel.some(x => (x.head >= r.stmtFrom && x.head <= r.stmtTo) || (x.anchor >= r.stmtFrom && x.anchor <= r.stmtTo) || (x.from < r.stmtFrom && x.to > r.stmtTo));
   let prevTable = null, prevTo = -2;
@@ -636,7 +701,7 @@ async function closeTab(tab) {
 async function openFolderFile(path) {
   const open = tabs.find(x => x.kind === 'folder' && x.path === path); if (open) return switchTo(open);
   const f = folder.files.find(x => x.path === path); if (!f) return toast(`${path} is not in the folder.`, 'err');
-  try { const file = await f.handle.getFile(), text = await file.text(); addTab({ key: 'folder:' + path, kind: 'folder', name: path.split('/').pop(), path, handle: f.handle, mtime: file.lastModified, saved: text }, text); folder.cache.set(path, text); }
+  try { const file = await f.handle.getFile(), text = await file.text(); addTab({ key: 'folder:' + path, kind: 'folder', name: path.split('/').pop(), path, handle: f.handle, mtime: file.lastModified, savedAt: file.lastModified, saved: text }, text); folder.cache.set(path, text); }
   catch (e) { toast(`Could not read ${path}: ${e.message}`, 'err'); }
 }
 async function openPicker() {
@@ -682,7 +747,7 @@ async function save() {
       tab.mtime = (await tab.handle.getFile()).lastModified;
       if (tab.kind === 'folder') folder.cache.set(tab.path, text);
     } else return saveAs();
-    tab.saved = text; await kv.del('draft:' + tab.key); drawSave(); drawTabs();
+    tab.saved = text; tab.savedAt = Date.now(); await kv.del('draft:' + tab.key); drawSave(); drawTabs(); refreshTitle();
   } catch (e) { setSave('err', `Not saved: ${e.message}`); toast(`Could not save ${tab.name}: ${e.message}`, 'err'); }
 }
 async function saveAs() {
@@ -959,6 +1024,9 @@ $('moreBtn').onclick = () => menu($('moreBtn'), [
   { label: (prefs.get('wrap', false) ? '✓ ' : '') + 'Wrap long lines', onClick: () => { const w = !prefs.get('wrap', false); prefs.set('wrap', w); view.dispatch({ effects: wrapC.reconfigure(w ? EditorView.lineWrapping : []) }); } },
   { label: (prefs.get('numbers', true) ? '✓ ' : '') + 'Line numbers', onClick: () => { const w = !prefs.get('numbers', true); prefs.set('numbers', w); view.dispatch({ effects: numC.reconfigure(w ? lineNumbers() : []) }); } },
   { label: 'Bigger text', hint: `${MOD}+=`, onClick: () => fontSize(1) }, { label: 'Smaller text', hint: `${MOD}+-`, onClick: () => fontSize(-1) },
+  { label: 'Comments: ' + { light: 'light', medium: 'medium', dark: 'dark' }[prefs.get('comments', 'medium')] + '…', title: 'How strong comments and descriptions look', onClick: () => menu($('moreBtn'), [{ heading: 'Comments' },
+    ...[['light', 'Light (faint)'], ['medium', 'Medium'], ['dark', 'Dark (like the code)']].map(([k, l]) => ({ label: (prefs.get('comments', 'medium') === k ? '✓ ' : '') + l, onClick: () => { prefs.set('comments', k); applyComments(); } })),
+    '-', { label: (prefs.get('commentItalic', true) ? '✓ ' : '') + 'In italics', onClick: () => { prefs.set('commentItalic', !prefs.get('commentItalic', true)); applyComments(); } }]) },
   { label: 'Checks switched off…', onClick: checksOff },
   '-', { label: 'Keys and colours', onClick: help }, { label: 'Open StochaTeX', onClick: () => window.open('../', 'stochatex') },
 ]);

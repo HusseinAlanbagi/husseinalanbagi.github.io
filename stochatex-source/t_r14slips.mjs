@@ -16,7 +16,7 @@ import { RBC, NK } from './t_r14models.mjs';
 console.log('good files');
 test('the RBC model: no errors, no warnings', () => assert.deepEqual(lint(RBC).filter(d => d.severity !== 'info').map(d => `${d.rule}: ${d.title}`), []));
 test('the NK model (macros, # local, tags, estimated_params): no errors, no warnings', () => assert.deepEqual(lint(NK).filter(d => d.severity !== 'info').map(d => `${d.rule}: ${d.title}`), []));
-test('stats: equations and variables', () => { const r = L.lintMod(RBC); assert.deepEqual(r.stats, { equations: 6, endogenous: 6, shocks: 1, parameters: 6 }); const n = L.lintMod(NK); assert.equal(n.stats.equations, 5); });
+test('stats: equations and variables', () => { const r = L.lintMod(RBC); assert.deepEqual(r.stats, { equations: 6, endogenous: 6, shocks: 1, parameters: 6, missingValues: 0, estimated: 0 }); assert.deepEqual(r.commands.map(c => c.text), ['steady', 'check', 'stoch_simul(order=1,irf=40)']); const n = L.lintMod(NK); assert.equal(n.stats.equations, 5); });
 test('symbols by type, and lead/lag marks', () => { const r = L.lintMod(RBC); assert.equal(r.symbols.get('c').type, 'endo'); assert.equal(r.symbols.get('e').type, 'exo'); assert.equal(r.symbols.get('alpha').type, 'param'); assert.ok(r.lags.some(l => RBC.slice(l.from, l.to) === '(+1)')); });
 
 console.log('1. x( instead of x*(');
