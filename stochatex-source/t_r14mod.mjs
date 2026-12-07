@@ -151,6 +151,17 @@ const before = await p.evaluate(() => window.__dynpad.view.state.doc.toString())
 await p.evaluate(() => [...document.querySelectorAll('.dp-row .rw')].find(x => /consumption/.test(x.textContent)).querySelector('.nm').dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))); await sleep(300);
 ok(await p.evaluate((b) => window.__dynpad.view.state.doc.toString() === b && /consumption/.test(window.__dynpad.view.state.doc.lineAt(window.__dynpad.view.state.selection.main.head).text), before), 'a click on a row puts the cursor on its line (and changes nothing)');
 
+// selecting with the mouse in the column view: the layout stays still while the button is held
+await p.evaluate(() => { const v = window.__dynpad.view; v.dispatch({ selection: { anchor: v.state.doc.length } }); v.scrollDOM.scrollTop = 0; }); await sleep(400);
+const rowAt = (txt) => p.evaluate((t) => { const el = [...document.querySelectorAll('.dp-row .rw')].find(e => e.textContent.includes(t)); const r = el.getBoundingClientRect(); return { x: r.left + 60, y: r.top + r.height / 2 }; }, txt);
+const r1 = await rowAt('consumption'), r2 = await rowAt('output');
+await p.mouse.move(r1.x, r1.y); await p.mouse.down(); await sleep(150);
+ok(await p.evaluate(() => [...document.querySelectorAll('.dp-row .rw')].some(e => /consumption/.test(e.textContent))), 'while the button is held the rows do not change');
+for (let k = 1; k <= 6; k++) { await p.mouse.move(r1.x, r1.y + (r2.y - r1.y) * k / 6); await sleep(40); }
+await p.mouse.up(); await sleep(400);
+const selTxt = await p.evaluate(() => { const v = window.__dynpad.view, s = v.state.selection.main; return v.state.sliceDoc(s.from, s.to); });
+ok(/^C\s+\/\/ consumption[\s\S]*\nY\s+\/\/ output\t+2$/.test(selTxt), 'dragging from one row to the next selects those two lines, no more and no less: ' + JSON.stringify(selTxt));
+
 // 3f. a description is edited where it is shown, and written where it lives in the file
 const editDesc = async (rowRe, value) => {
   await p.evaluate((re) => { const rw = [...document.querySelectorAll('.dp-row .rw')].find(x => new RegExp(re).test([...x.children].map(c => c.textContent).join('|'))); rw.querySelector('.ds.ed').dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); }, rowRe);
@@ -204,6 +215,7 @@ ok((await p.$$('.dp-title-card .dl')).length === 4, 'Show all shows every line')
 await p.evaluate((t) => window.__dynpad.open('bare.mod', t), 'var y; varexo e;\nmodel;\ny = e;\nend;\n'); await sleep(900);
 await p.evaluate(() => window.__dynpad.titleSection()); await sleep(1200);
 ok(/^\/\/ ={73}\n\/\/ Title of the model\n/.test(await docNow()) && await p.evaluate(() => { const v = window.__dynpad.view, s = v.state.selection.main; return v.state.doc.sliceString(s.from, s.to) === 'Title of the model'; }), 'Add a title section puts one at the top, with the title selected');
+
 
 await p.evaluate(() => [...document.querySelectorAll('#viewSw button')].find(b => b.textContent === 'Plain text').click()); await sleep(400);
 ok((await p.$$('.cm-dy-tag')).length === 0 && (await p.$$('.cm-dy-desc')).length === 0 && await p.$eval('#viewSw button.primary', e => e.textContent) === 'Plain text', 'the Plain text switch in the top bar: no tags or label styling either');

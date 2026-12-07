@@ -221,6 +221,9 @@ function stickyHead() {
 
 // ---- columns: lines shown as neat rows (# · name · description …); the statement under the cursor shows its text --------
 const setRows = StateEffect.define();
+// while the mouse button is held (a click or a drag), rows do not switch between row and text: the layout would
+// move under the mouse and the selection would start on the wrong line. They switch when the button is let go.
+let dragFreeze = false;
 const TABLE = { decl: 'decl', calib: 'calib', eq: 'eq', note: 'eq', shock: 'shock', assign: 'assign', estim: 'estim' };
 const headTable = (b) => BLOCKS[b]?.kind === 'model' ? 'eq' : BLOCKS[b]?.kind === 'shocks' ? 'shock' : BLOCKS[b]?.kind === 'assign' ? 'assign' : BLOCKS[b]?.kind === 'estim' ? 'estim' : null;
 const PLURAL = { endo: 'Variables', exo: 'Shocks', exo_det: 'Deterministic shocks', param: 'Parameters', trend: 'Trends', local: '# locals' };
@@ -294,7 +297,23 @@ class RowWidget extends WidgetType {
   eq(o) { return o.key === this.key; }
   toDOM(view) {
     const r = this.row, syms = this.result.symbols, tbl = r.type === 'head' ? headTable(r.block) : TABLE[r.type];
-    const go = (pos) => (e) => { e.preventDefault(); view.dispatch({ selection: { anchor: Math.min(pos, view.state.doc.length) } }); view.focus(); };
+    // press on a row: the cursor goes to that place; drag: select from there (the layout stays still until the button is let go)
+    const go = (pos) => (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault(); dragFreeze = true;
+      const anchor = Math.min(pos, view.state.doc.length);
+      view.dispatch({ selection: e.shiftKey ? { anchor: view.state.selection.main.anchor, head: anchor } : { anchor } }); view.focus();
+      const move = (ev) => {
+        const a = e.shiftKey ? view.state.selection.main.anchor : anchor;
+        let head = view.posAtCoords({ x: ev.clientX, y: ev.clientY }, false); if (head == null) return;
+        // over a row, take its whole line (to its end when dragging down, from its start when dragging up)
+        const rowEl = ev.target?.closest?.('.dp-row');
+        if (rowEl) { try { const ln = view.state.doc.lineAt(view.posAtDOM(rowEl)); head = head >= a ? ln.to : ln.from; } catch {} }
+        view.dispatch({ selection: { anchor: a, head } });
+      };
+      const up = () => { removeEventListener('mousemove', move, true); removeEventListener('mouseup', up, true); };
+      addEventListener('mousemove', move, true); addEventListener('mouseup', up, true);
+    };
     const cell = (cls, content, pos, title) => h('span', { class: 'c ' + cls, title: title || '', onMousedown: go(pos ?? r.from) }, content);
     // the description: same place in every table (right after #), and editable
     const dcell = (text, target) => {
@@ -473,6 +492,7 @@ const rowField = StateField.define({
     if (tr.docChanged && !changed && result?.header) { const hd = result.header; result = tr.changes.touchesRange(hd.from, hd.to) ? { ...result, header: null } : { ...result, header: { ...hd, from: tr.changes.mapPos(hd.from), to: tr.changes.mapPos(hd.to, 1), titleFrom: hd.titleFrom != null ? tr.changes.mapPos(hd.titleFrom) : null, desc: hd.desc.map(d => ({ ...d, from: tr.changes.mapPos(d.from) })), fields: hd.fields.map(f => ({ ...f, from: tr.changes.mapPos(f.from) })) } }; }
     if (tr.docChanged && !changed) { rows = rows.filter(r => !tr.changes.touchesRange(r.stmtFrom, r.stmtTo)).map(r => ({ ...r, from: tr.changes.mapPos(r.from), to: tr.changes.mapPos(r.to, 1), stmtFrom: tr.changes.mapPos(r.stmtFrom), stmtTo: tr.changes.mapPos(r.stmtTo, 1), codeFrom: r.codeFrom != null ? tr.changes.mapPos(r.codeFrom) : r.codeFrom, codeTo: r.codeTo != null ? tr.changes.mapPos(r.codeTo, 1) : r.codeTo, comment: r.comment ? { ...r.comment, from: tr.changes.mapPos(r.comment.from), to: tr.changes.mapPos(r.comment.to, 1) } : null })); changed = true; }
     if (!changed && !tr.selection) return v;
+    if (!changed && dragFreeze) return v;
     return { rows, result, deco: rowDecorations(tr.state, rows, result) };
   },
   provide: (f) => EditorView.decorations.from(f, (v) => v.deco),
@@ -607,6 +627,8 @@ function extensions() {
 }
 function lineNumbersFor() { return numC.of(prefs.get('numbers', true) ? lineNumbers() : []); }
 const view = new EditorView({ parent: $('editor'), state: EditorState.create({ doc: '', extensions: extensions() }) });
+view.dom.addEventListener('mousedown', (e) => { if (e.button === 0 && !e.target.closest?.('.ds.ed, .dp-desc-in, .dp-card-head, .dp-title-card')) dragFreeze = true; }, true);
+addEventListener('mouseup', () => { if (!dragFreeze) return; dragFreeze = false; setTimeout(() => { if (cur?.result) view.dispatch({ effects: setRows.of({ rows: view.state.field(rowField).rows, result: view.state.field(rowField).result }) }); }, 0); }, true);
 $('editor').append(h('div', { id: 'sticky', class: 'dp-sticky', hidden: true, title: 'Go to the start of this block' }));
 let stickyRaf = 0; view.scrollDOM.addEventListener('scroll', () => { cancelAnimationFrame(stickyRaf); stickyRaf = requestAnimationFrame(stickyHead); });
 document.documentElement.style.setProperty('--dp-size', prefs.get('size', 14) + 'px');
