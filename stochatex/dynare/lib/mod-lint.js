@@ -800,13 +800,131 @@ export function lintMod(source, { readFile, off = new Set() } = {}) {
     sec.summary = summary; sec.ok = ok;
   }
 
+  // ---- rows: the column view ---------------------------------------------------------------------------------
+  // For each line the notepad can show as a neat row: what it holds. A line it cannot read safely (macros, two kinds
+  // of statement on one line, anything unusual) is left out, and the notepad shows it as it is.
+  const rows = [];
+  {
+    const st = [];       // statements in file positions
+    for (const s of stmts) {
+      if (s.empty || !s.toks.length) continue;
+      const a = mapBack(macro, s.toks[0].from, s.toks[0].to), endT = s.end || s.toks[s.toks.length - 1], b = mapBack(macro, endT.from, endT.to);
+      if (!a || !b) continue;
+      st.push({ s, from: a.from, to: b.to, first: lineOfPos(a.from).from, last: lineOfPos(Math.max(a.from, b.to - 1)).from });
+    }
+    const byLine = new Map();
+    for (const x of st) for (let p = x.first; p <= x.last;) { const ln = lineOfPos(p); (byLine.get(ln.from) || byLine.set(ln.from, []).get(ln.from)).push(x); if (ln.to >= source.length) break; p = ln.to + 1; if (p > x.last) break; }
+    const eqByFrom = new Map(eqInfo.map(e => [e.from, e]));
+    const val = (from, to) => source.slice(from, to).trim();
+    const declTable = { var: 'endo', varexo: 'exo', varexo_det: 'exo_det', parameters: 'param', trend_var: 'trend', log_trend_var: 'trend', model_local_variable: 'local' };
+    const inSec = (pos) => sections.find(x => pos >= x.from && pos <= x.to);
+    let pos = 0;
+    while (pos <= source.length) {
+      const ln = lineOfPos(pos), next = ln.to + 1;
+      const here = byLine.get(ln.from) || [];
+      const com = commentIn(ln), code = com ? source.slice(ln.from, com.from) : ln.text;
+      const base = { from: ln.from, to: ln.to, comment: com ? { from: com.from, to: com.to, desc: com.desc } : null };
+      const push = (r) => rows.push({ ...base, ...r, stmtFrom: Math.min(...here.map(x => x.from), ln.from), stmtTo: Math.max(...here.map(x => x.to), ln.to) });
+      const whole = here.every(x => x.from >= ln.from && x.to <= ln.to);
+      const sec = inSec(ln.from);
+      if (/@/.test(ln.text)) { pos = next; continue; }
+      if (!here.length) {
+        if (com && !/\S/.test(code) && sec && sec.title && rows.every(x => x.from < sec.from || x.from > sec.to) && !(sec.kind === 'block' && ln.from > sec.from && false)) {
+          // comment lines at the top of a card: the last one is the card's title
+          let k = ln.to + 1, onlyComments = true; while (k < source.length) { const l2 = lineOfPos(k); if (byLine.has(l2.from)) break; if (!/^\s*(\/\/|%)/.test(l2.text)) { onlyComments = false; break; } k = l2.to + 1; }
+          if (onlyComments) { push({ type: 'faint', title: true }); pos = next; continue; }
+        }
+        if (com && !/\S/.test(code) && sec && sec.kind === 'block' && sec.name === 'model' && ln.from > sec.from) {
+          const nextEq = rows.length; void nextEq;
+          push({ type: 'note', text: com.desc || '' });
+        }
+        else if (/^\s*;\s*$/.test(code) && sec?.kind === 'decl') push({ type: 'faint' });
+        pos = next; continue;
+      }
+      const one = here.length === 1 ? here[0] : null, s1 = one?.s, h = s1?.toks[0];
+      // a declaration (one statement, possibly over several lines)
+      if (one && !s1.block && h.t === 'id' && declTable[h.v] !== undefined && !isOp(s1.toks[1], '(')) {
+        const items = [];
+        for (const [n, v] of symbols) if (v.decl && v.decl.from >= ln.from && v.decl.to <= ln.to && v.type !== 'local' || (v.type === 'local' && v.decl && v.decl.from >= ln.from && v.decl.to <= ln.to && h.v === 'model_local_variable')) items.push({ name: n, at: v.decl.from });
+        const kwHere = one.from >= ln.from;
+        push({ type: 'decl', kw: kwHere ? h.v : null, kind: declTable[h.v], items: items.sort((a, b) => a.at - b.at).map(x => x.name) });
+        pos = next; continue;
+      }
+      // parameter values: NAME = value; (one or more, each whole on the line)
+      if (whole && here.every(x => !x.s.block && x.s.toks[0].t === 'id' && isOp(x.s.toks[1], '=') && !COMMANDS[x.s.toks[0].v] && !DECLS[x.s.toks[0].v])) {
+        const items = here.map(x => { const t = x.s.toks; const eq = mapBack(macro, t[1].from, t[1].to); return { name: t[0].v, value: val(eq.to, x.s.end ? mapBack(macro, x.s.end.from, x.s.end.to).from : x.to), valueFrom: eq.to }; });
+        push({ type: 'calib', items }); pos = next; continue;
+      }
+      if (one && s1.opens && whole) { push({ type: 'head', block: s1.opens }); pos = next; continue; }
+      if (one && s1.closes && whole) { push({ type: 'faint' }); pos = next; continue; }
+      const blk = here[0].s.block, kind = blk && BLOCKS[blk]?.kind;
+      if (one && kind === 'model') {
+        const ts = s1.toks; let k = 0;
+        if (isOp(ts[0], '[')) k = matchClose(ts, 0) + 1;
+        const firstLine = one.first === ln.from;
+        const codeStartTok = ts[k];
+        const csPos = codeStartTok ? mapBack(macro, codeStartTok.from, codeStartTok.to)?.from : null;
+        if (csPos == null) { pos = next; continue; }
+        const lineCodeFrom = Math.max(ln.from, firstLine ? csPos : ln.from), lineCodeTo = ln.from + code.replace(/\s+$/, '').length;
+        if (lineCodeFrom >= lineCodeTo) { push({ type: 'faint' }); pos = next; continue; }
+        if (isOp(ts[k], '#')) { push({ type: 'eq', local: ts[k + 1]?.v || '', first: firstLine, codeFrom: lineCodeFrom, codeTo: lineCodeTo }); pos = next; continue; }
+        const e = eqByFrom.get(one.from);
+        // a comment line just above that names this equation: its name shows in the row, so the line itself stays quiet
+        if (firstLine && e?.descFrom === 'above') { const prev = rows[rows.length - 1]; if (prev && prev.type === 'note' && prev.to + 1 === ln.from) prev.type = 'faint'; }
+        push({ type: 'eq', n: e?.n ?? null, last: e?.last ?? null, name: e?.desc || null, first: firstLine, codeFrom: lineCodeFrom, codeTo: lineCodeTo });
+        pos = next; continue;
+      }
+      if (whole && kind === 'shocks' && here.every(x => x.s.block === blk)) {
+        // var X; stderr e;   var X = e;   var X, Y = e;   corr X, Y = e;
+        const items = []; let ok = true;
+        for (const x of here) {
+          const t = x.s.toks, hv = t[0].v;
+          const endPos = x.s.end ? mapBack(macro, x.s.end.from, x.s.end.to).from : x.to;
+          if (hv === 'var' || hv === 'corr') {
+            const names = []; let j = 1; while (j < t.length && !isOp(t[j], '=')) { if (t[j].t === 'id') names.push(t[j].v); j++; }
+            const v = j < t.length ? val(mapBack(macro, t[j].from, t[j].to).to, endPos) : null;
+            items.push({ names, corr: hv === 'corr' || names.length > 1, variance: v });
+          } else if (hv === 'stderr' && items.length) items[items.length - 1].std = val(mapBack(macro, t[0].from, t[0].to).to, endPos);
+          else ok = false;
+        }
+        if (ok && items.length) push({ type: 'shock', items }); pos = next; continue;
+      }
+      if (whole && kind === 'assign' && here.every(x => x.s.block === blk)) {
+        const items = []; let ok = true;
+        for (const x of here) {
+          const t = x.s.toks; let j = 1;
+          if (t[0].t !== 'id') { ok = false; break; }
+          let lag = '';
+          if (isOp(t[1], '(')) { j = matchClose(t, 1) + 1; lag = t.slice(1, j).map(q => q.v).join(''); }
+          if (!isOp(t[j], '=')) { ok = false; break; }
+          const endPos = x.s.end ? mapBack(macro, x.s.end.from, x.s.end.to).from : x.to;
+          items.push({ name: t[0].v + lag, sym: t[0].v, value: val(mapBack(macro, t[j].from, t[j].to).to, endPos) });
+        }
+        if (ok && items.length) push({ type: 'assign', block: blk, items }); pos = next; continue;
+      }
+      if (one && whole && kind === 'estim') {
+        const t = s1.toks, endPos = s1.end ? mapBack(macro, s1.end.from, s1.end.to).from : one.to;
+        // split the row at top-level commas
+        const parts = []; let d = 0, startTok = 0;
+        for (let j = 0; j <= t.length; j++) { const q = t[j]; if (q && (isOp(q, '(') || isOp(q, '['))) d++; else if (q && (isOp(q, ')') || isOp(q, ']'))) d--; if (!q || (!d && isOp(q, ','))) { const a = t[startTok], b = t[j - 1]; if (a && b) { const A = mapBack(macro, a.from, a.to), B = mapBack(macro, b.from, b.to); parts.push(source.slice(A.from, B.to).trim()); } startTok = j + 1; } }
+        const pi = parts.findIndex(x => PRIORS.includes(x));
+        const row = { type: 'estim', block: blk, name: parts[0] || '' };
+        if (pi >= 0) { row.prior = parts[pi].replace(/_pdf$/, ''); row.mean = parts[pi + 1] || ''; row.std = parts[pi + 2] || ''; row.start = pi >= 2 ? parts[1] : ''; row.bounds = pi >= 4 ? `${parts[2]} … ${parts[3]}` : ''; row.more = parts.slice(pi + 3).join(', '); }
+        else { row.start = parts[1] || ''; row.bounds = parts.length >= 4 ? `${parts[2]} … ${parts[3]}` : ''; }
+        void endPos; push(row); pos = next; continue;
+      }
+      pos = next;
+      if (ln.to >= source.length) break;
+    }
+  }
+
   const lags = [];
   for (const u of uses) if (u.lagFrom != null && !u.macro) { const m = mapBack(macro, u.lagFrom, u.lagTo); if (m) lags.push({ ...m, lag: u.lag }); }
   const mapList = (l) => l.map(x => ({ ...x, ...(mapBack(macro, x.from, x.to ?? x.from + 1) || { from: -1, to: -1 }) })).filter(x => x.from >= 0)
     .map(x => { if (!x.eq || x.label) return x; const e = source.indexOf('\n', x.from); const line = source.slice(x.from, e < 0 ? source.length : e).trim(); return { ...x, label: line.length > 48 ? line.slice(0, 46) + '…' : line }; });
   const outl = mapList(outline).map(o => { if (!o.eq) return o; const e = eqInfo.find(x => x.from === o.from); return e ? { ...o, label: `${e.n}${e.last > e.n ? '–' + e.last : ''}. ${e.desc || o.label}` } : o; });
   return {
-    diagnostics: out, symbols, lags, blocks: mapList(blocks), outline: outl, macro, labels, equations: eqInfo, sections,
+    diagnostics: out, symbols, lags, blocks: mapList(blocks), outline: outl, macro, labels, equations: eqInfo, sections, rows,
     stats: { equations: nEq, endogenous: endo.length, shocks: exo.length, parameters: params.length },
   };
 }

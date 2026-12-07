@@ -7,6 +7,7 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 let fails = 0; const ok = (c, m) => { console.log((c ? '  ok   ' : '  FAIL ') + m); if (!c) fails++; };
 const { b, p, errs } = await open({ path: 'dynare/' });
 p.on('dialog', d => d.accept());
+await p.evaluate(() => localStorage.setItem('tb:dynpad:view', '"cards"')); await p.reload(); // the earlier checks look at the text; columns are checked in 3e
 await p.waitForSelector('body.ready', { timeout: 30000 });
 ok(await p.$('.dp-welcome'), 'with no file open, the welcome offers the MATLAB folder, a file, a new file');
 
@@ -121,6 +122,31 @@ await p.screenshot({ path: '/tmp/r14_sticky.png' });
 await p.evaluate(() => window.__dynpad.toggleCards()); await sleep(500);
 ok((await p.$$('.cm-content .dp-card-head')).length === 0 && await p.$eval('#sticky', e => e.hidden), 'Show as blocks can be switched off (plain text)');
 await p.evaluate(() => window.__dynpad.toggleCards()); await sleep(300);
+
+
+// 3e. columns: neat rows; the statement under the cursor shows its text; a line with a problem stays as text
+await p.evaluate(() => window.__dynpad.toggleCards('columns'));
+await p.evaluate((t) => window.__dynpad.open('cols.mod', t), DESC + 'initval;\n  C = 1; Y = 1;\n  K = 10;\nend;\n'); await sleep(1300);
+await p.evaluate(() => { const v = window.__dynpad.view; v.dispatch({ selection: { anchor: v.state.doc.length } }); }); await sleep(300);
+const rowsText = await p.$$eval('.dp-row .rw', e => e.map(x => [...x.children].map(c => c.textContent.trim()).join('|')));
+ok(rowsText.includes('1|C|consumption|2') && rowsText.includes('3|K|capital stock|2'), 'declarations as # | name | description | equations: ' + rowsText.slice(0, 3).join(' ; '));
+ok(rowsText.includes('1|ALPHA|0.3|'), 'parameter values as # | parameter | value');
+ok(rowsText.some(x => x.startsWith('1|Euler equation|C = BETTA*C(+1)')), 'equations as # | name | equation: ' + rowsText.filter(x => /BETTA\*/.test(x)).join(' ; '));
+ok(rowsText.includes('1|C|1|consumption') && rowsText.includes('3|K|10|capital stock'), 'initval as # | variable | value | description');
+ok((await p.$$eval('.dp-row .hd', e => e.map(x => x.textContent))).some(t => /#Variables · 3DescriptionEquations/.test(t)), 'column headings: # · Variables · Description · Equations');
+ok(await p.$eval('.dp-row .n.bad', e => e.textContent) === '3', 'the # of K is amber (its comment says 4)');
+await p.screenshot({ path: '/tmp/r14_cols.png' });
+await p.evaluate(() => { const v = window.__dynpad.view; const i = v.state.doc.toString().indexOf('Y = ALPHA'); v.dispatch({ selection: { anchor: i } }); }); await sleep(300);
+ok(!(await p.$$eval('.dp-row .rw', e => e.map(x => x.textContent))).some(t => /production/.test(t)) && await p.evaluate(() => [...document.querySelectorAll('.cm-line')].some(l => /\+ E; \/\/ production/.test(l.textContent))), 'the equation under the cursor shows its text, both of its lines');
+await p.evaluate(() => { const v = window.__dynpad.view; const i = v.state.doc.toString().indexOf('BETTA = 0.99;'); v.dispatch({ changes: { from: i, to: i + 13, insert: 'BETTA = 0.99' } }); v.dispatch({ selection: { anchor: v.state.doc.length } }); }); await sleep(1300);
+ok(await p.evaluate(() => [...document.querySelectorAll('.cm-line')].some(l => l.textContent.trim() === 'BETTA = 0.99')), 'a line with a missing ; stays as text, with its underline');
+await p.evaluate(() => { const v = window.__dynpad.view; const t = v.state.doc.toString(); const i = t.indexOf('BETTA = 0.99'); v.dispatch({ changes: { from: i + 12, insert: ';' } }); }); await sleep(1200);
+const before = await p.evaluate(() => window.__dynpad.view.state.doc.toString());
+await p.evaluate(() => [...document.querySelectorAll('.dp-row .rw')].find(x => /consumption/.test(x.textContent)).querySelector('.ds').dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))); await sleep(300);
+ok(await p.evaluate((b) => window.__dynpad.view.state.doc.toString() === b && /consumption/.test(window.__dynpad.view.state.doc.lineAt(window.__dynpad.view.state.selection.main.head).text), before), 'a click on a row puts the cursor on its line (and changes nothing)');
+await p.evaluate(() => window.__dynpad.toggleCards('plain')); await sleep(300);
+ok((await p.$$('.dp-row')).length === 0 && (await p.$$('.cm-content .dp-card-head')).length === 0, 'Plain text: no rows, no cards');
+await p.evaluate(() => window.__dynpad.toggleCards('columns')); await sleep(300);
 
 // 4. dark theme, from StochaTeX's Appearance setting
 await p.evaluate(() => localStorage.setItem('tb:m:dark-mode:theme', '"dark"')); await p.reload(); await p.waitForSelector('body.ready');

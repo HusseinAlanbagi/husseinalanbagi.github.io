@@ -133,8 +133,10 @@ function symbolDecorations(text, result) {
   const ranges = [];
   for (const tk of tokenize(text)) if (tk.t === 'id') { const s = result.symbols.get(tk.v); if (s && MARK[s.type]) ranges.push(MARK[s.type].range(tk.from, tk.to)); }
   for (const l of result.lags) if (l.to <= text.length) ranges.push((l.lag > 0 ? LEAD : LAG).range(l.from, l.to));
+  const rowAt = (pos) => viewMode() === 'columns' && (result.rows || []).some(r => pos >= r.from && pos <= r.to);
   if (prefs.get('labels', true)) {
     for (const l of result.labels || []) {
+      if (rowAt(l.at)) continue;
       const c = l.comment;
       if (c) {
         if (c.markTo > c.from) ranges.push(FAINT.range(c.from, c.markTo));
@@ -143,7 +145,7 @@ function symbolDecorations(text, result) {
       }
       ranges.push(Decoration.widget({ widget: new Tag(l.text, l.bad, l.bad ? `Your comment says ${c.num}; in the order of the declarations ${l.name} is ${l.text}` : `${l.name} is ${l.text} in the order of the declarations`), side: 1 }).range(l.at));
     }
-    for (const e of result.equations || []) ranges.push(Decoration.widget({ widget: new Tag(`eq. ${e.n}${e.last > e.n ? '–' + e.last : ''}`, false, `Equation ${e.n}${e.last > e.n ? '–' + e.last + ' (an @#for loop)' : ''} of the model, as Dynare numbers it${e.desc ? ': ' + e.desc : ''}`), side: 1 }).range(e.lineEnd));
+    for (const e of result.equations || []) if (!rowAt(e.lineEnd)) ranges.push(Decoration.widget({ widget: new Tag(`eq. ${e.n}${e.last > e.n ? '–' + e.last : ''}`, false, `Equation ${e.n}${e.last > e.n ? '–' + e.last + ' (an @#for loop)' : ''} of the model, as Dynare numbers it${e.desc ? ': ' + e.desc : ''}`), side: 1 }).range(e.lineEnd));
   }
   return Decoration.set(ranges.filter(r => r.from <= text.length && r.to <= text.length), true);
 }
@@ -179,7 +181,7 @@ function toggleFold(view, sec) {
   setTimeout(() => cur?.result && drawCardsNow(), 0);
 }
 function cardDecorations(state, result) {
-  if (!prefs.get('cards', true) || !result?.sections?.length) return Decoration.none;
+  if (viewMode() === 'plain' || !result?.sections?.length) return Decoration.none;
   const doc = state.doc, ranges = [];
   for (const sec of result.sections) {
     if (sec.from > doc.length) continue;
@@ -193,7 +195,7 @@ function drawCardsNow() { if (!cur?.result) return; view.dispatch({ effects: set
 // the header of the block at the top of the window stays in sight while a long block scrolls
 function stickyHead() {
   const el = $('sticky'); const r = cur?.result;
-  if (!el || !r || !prefs.get('cards', true)) { if (el) el.hidden = true; return; }
+  if (!el || !r || viewMode() === 'plain') { if (el) el.hidden = true; return; }
   const top = view.scrollDOM.scrollTop + 2, blk = view.lineBlockAtHeight(top), pos = blk.from;
   const sec = r.sections.find(x => pos > x.from && pos <= x.to && view.state.doc.lineAt(Math.min(x.from, view.state.doc.length)).from < pos);
   if (!sec || view.lineBlockAt(Math.min(sec.to, view.state.doc.length)).bottom - top < 40) { el.hidden = true; return; }
@@ -202,6 +204,125 @@ function stickyHead() {
   el.style.left = (view.contentDOM.getBoundingClientRect().left - $('editor').getBoundingClientRect().left) + 'px';
   el.onclick = () => { view.dispatch({ effects: EditorView.scrollIntoView(sec.from, { y: 'start', yMargin: 4 }) }); };
 }
+
+// ---- columns: lines shown as neat rows (# · name · description …); the statement under the cursor shows its text --------
+const setRows = StateEffect.define();
+const TABLE = { decl: 'decl', calib: 'calib', eq: 'eq', note: 'eq', shock: 'shock', assign: 'assign', estim: 'estim' };
+const headTable = (b) => BLOCKS[b]?.kind === 'model' ? 'eq' : BLOCKS[b]?.kind === 'shocks' ? 'shock' : BLOCKS[b]?.kind === 'assign' ? 'assign' : BLOCKS[b]?.kind === 'estim' ? 'estim' : null;
+const PLURAL = { endo: 'Variables', exo: 'Shocks', exo_det: 'Deterministic shocks', param: 'Parameters', trend: 'Trends', local: '# locals' };
+function codeSpans(text, syms) {
+  // the equation, coloured like the code: names by type, leads and lags small
+  const out = []; let at = 0; const toks = tokenize(text);
+  for (let i = 0; i < toks.length; i++) {
+    const t = toks[i]; if (t.t === 'nl') continue;
+    if (t.from > at) out.push(document.createTextNode(text.slice(at, t.from)));
+    if (t.t === 'id') {
+      const sy = syms.get(t.v);
+      out.push(h('span', { class: sy ? 'cm-dy-' + (sy.type === 'exo_det' ? 'exo' : sy.type === 'trend' ? 'endo' : sy.type) : '' }, t.v));
+      const a = toks[i + 1], b = toks[i + 2], c = toks[i + 3], d = toks[i + 4];
+      if (a?.v === '(' && ((b && /^[+-]$/.test(b.v) && c?.t === 'num' && d?.v === ')') || (b?.t === 'num' && c?.v === ')'))) {
+        const end = (b.t === 'num' ? c : d).to, lagTxt = text.slice(a.from, end), neg = /-/.test(lagTxt);
+        out.push(h('span', { class: 'cm-dy-lag ' + (neg ? 'lag' : 'lead') }, lagTxt)); i += b.t === 'num' ? 2 : 3; at = end; continue;
+      }
+    } else if (t.t === 'num') out.push(h('span', { class: 'r-num' }, text.slice(t.from, t.to)));
+    else if (t.t === 'op') out.push(h('span', { class: 'r-op' }, text.slice(t.from, t.to)));
+    else out.push(document.createTextNode(text.slice(t.from, t.to)));
+    at = t.to;
+  }
+  if (at < text.length) out.push(document.createTextNode(text.slice(at)));
+  return out;
+}
+class RowWidget extends WidgetType {
+  constructor(row, header, diag, result, text) { super(); this.row = row; this.header = header; this.diag = diag; this.result = result; this.text = text; this.key = JSON.stringify([row, header, diag && [diag.severity, diag.title], text]); }
+  eq(o) { return o.key === this.key; }
+  toDOM(view) {
+    const r = this.row, syms = this.result.symbols, tbl = r.type === 'head' ? headTable(r.block) : TABLE[r.type];
+    const go = (pos) => (e) => { e.preventDefault(); view.dispatch({ selection: { anchor: Math.min(pos, view.state.doc.length) } }); view.focus(); };
+    const cell = (cls, content, pos, title) => h('span', { class: 'c ' + cls, title: title || '', onMousedown: go(pos ?? r.from) }, content);
+    const sev = this.diag ? ' ' + this.diag.severity : '';
+    const num = (n, bad, title) => cell('n' + (bad ? ' bad' : '') + sev, n == null ? '' : String(n), r.from, this.diag ? this.diag.title : title);
+    const box = h('span', { class: 'dp-row t-' + (tbl || 'x') + (r.type === 'note' ? ' note' : '') });
+    const headRow = (...cols) => box.append(h('span', { class: 'hd', onMousedown: go(r.from) }, ...cols.map(c => h('span', { class: 'c' }, c))));
+    const desc = (name) => syms.get(name)?.desc || '';
+    if (r.type === 'decl') {
+      const kind = r.kind;
+      if (this.header) headRow('#', `${PLURAL[kind] || r.kw} · ${[...syms.values()].filter(v => v.type === kind).length}`, 'Description', 'Equations');
+      for (const n of r.items) {
+        const sy = syms.get(n) || {}, c = sy.comment, bad = c && c.num != null && c.num !== sy.number;
+        box.append(h('span', { class: 'rw' }, num(sy.number, bad, bad ? `Your comment says ${c.num}; in the order of the declarations ${n} is ${sy.number}` : ''), cell('nm cm-dy-' + (sy.type === 'exo_det' ? 'exo' : sy.type), n, sy.decl?.from),
+          cell('ds', sy.desc || '', c ? c.descFrom : sy.decl?.to, sy.longName ? `long_name: ${sy.longName}` : ''), cell('ct', sy.type === 'param' || sy.type === 'local' ? (sy.eqs ? String(sy.eqs) : '–') : String(sy.eqs ?? 0), sy.decl?.from, 'In how many model equations')));
+      }
+      if (!r.items.length && !this.header) box.classList.add('empty');
+      return box;
+    }
+    if (r.type === 'calib') {
+      if (this.header) headRow('#', 'Parameter', 'Value', 'Description');
+      for (const it of r.items) { const sy = syms.get(it.name) || {}; box.append(h('span', { class: 'rw' }, num(sy.number), cell('nm cm-dy-param', it.name, r.from), cell('vl', codeSpans(it.value, syms), it.valueFrom), cell('ds', sy.desc || (r.items.length === 1 ? r.comment?.desc || '' : ''), r.comment ? r.comment.from : r.to))); }
+      return box;
+    }
+    if (r.type === 'head') {
+      const t = headTable(r.block);
+      if (t === 'eq') headRow('#', 'Name', 'Equation');
+      else if (t === 'shock') headRow('#', 'Shock', 'Std. error', 'Description');
+      else if (t === 'assign') headRow('#', 'Variable', r.block === 'steady_state_model' ? 'Steady state' : 'Value', 'Description');
+      else if (t === 'estim') headRow('Parameter', 'Prior', 'Mean', 'Std. dev.', 'Start', 'Bounds');
+      return box;
+    }
+    if (r.type === 'note') { box.append(h('span', { class: 'rw' }, cell('n', ''), cell('nt', r.text, r.comment?.from))); return box; }
+    if (r.type === 'eq') {
+      const label = r.local != null ? (r.first ? '#' : '') : (r.first && r.n != null ? (r.last > r.n ? `${r.n}–${r.last}` : String(r.n)) : '');
+      box.append(h('span', { class: 'rw' }, num(label || null), cell('nm' + (r.local != null ? ' cm-dy-local' : ''), r.first ? (r.local != null ? r.local : r.name || '') : '', r.from, r.name || ''), cell('eqt', codeSpans(this.text.slice(r.codeFrom - r.from, r.codeTo - r.from).replace(/\s*;\s*$/, ''), syms), r.codeFrom)));
+      return box;
+    }
+    if (r.type === 'shock') {
+      for (const it of r.items) { const n0 = it.names[0], sy = syms.get(n0) || {}; box.append(h('span', { class: 'rw' }, num(it.corr ? null : sy.number), cell('nm cm-dy-exo', it.corr ? `corr ${it.names.join(', ')}` : n0, r.from), cell('vl', it.std ? codeSpans(it.std, syms) : it.variance ? ['variance ', ...codeSpans(it.variance, syms)] : '', r.from), cell('ds', it.corr ? '' : desc(n0), r.from))); }
+      return box;
+    }
+    if (r.type === 'assign') {
+      for (const it of r.items) { const sy = syms.get(it.sym) || {}; box.append(h('span', { class: 'rw' }, num(sy.number), cell('nm' + (sy.type ? ' cm-dy-' + (sy.type === 'exo_det' ? 'exo' : sy.type) : ''), it.name, r.from), cell('vl', codeSpans(it.value, syms), r.from), cell('ds', desc(it.sym), r.from))); }
+      return box;
+    }
+    if (r.type === 'estim') {
+      const nm = r.name.replace(/^stderr\s+/, ''), sy = syms.get(nm) || {};
+      box.append(h('span', { class: 'rw' }, sev ? cell('n' + sev, '●', r.from, this.diag.title) : null, cell('nm cm-dy-' + (sy.type || 'param'), r.name, r.from, sy.desc || ''), cell('pr', r.prior || '', r.from), cell('vl', r.mean || '', r.from), cell('vl', r.std || '', r.from), cell('vl', r.start || '', r.from), cell('vl', r.bounds || '', r.from)));
+      return box;
+    }
+    return box;
+  }
+  ignoreEvent() { return false; }
+}
+const FAINT_LINE = Decoration.line({ class: 'dp-faint-line' });
+function rowDecorations(state, rows, result) {
+  if (viewMode() !== 'columns' || !rows?.length || !result) return Decoration.none;
+  const doc = state.doc, sel = state.selection.ranges, text = doc.toString(), out = [];
+  const raw = (r) => sel.some(x => (x.head >= r.stmtFrom && x.head <= r.stmtTo) || (x.anchor >= r.stmtFrom && x.anchor <= r.stmtTo) || (x.from < r.stmtFrom && x.to > r.stmtTo));
+  let prevTable = null, prevTo = -2;
+  for (const r of rows) {
+    if (r.to > doc.length || r.from > r.to) continue;
+    const tbl = r.type === 'head' ? headTable(r.block) : r.type === 'faint' ? prevTable : TABLE[r.type];
+    const gap = /\S/.test(text.slice(prevTo + 1, r.from)) && !/^\s*$/.test(text.slice(prevTo + 1, r.from));
+    const header = r.type === 'head' ? true : r.type === 'decl' ? !!r.kw : r.type === 'calib' ? (prevTable !== 'calib' || gap) : false;
+    prevTable = tbl; prevTo = r.to;
+    if (raw(r)) continue;
+    if (r.type === 'faint') { out.push(FAINT_LINE.range(r.from)); continue; }
+    if (r.to === r.from) continue;
+    // a line with an error or a slip stays as text, so its underline and fixes are in sight
+    if ((result.diagnostics || []).some(x => x.severity !== 'info' && x.from <= r.stmtTo && x.to >= r.stmtFrom)) continue;
+    out.push(Decoration.replace({ widget: new RowWidget(r, header, null, result, text.slice(r.from, r.to)) }).range(r.from, r.to));
+  }
+  return Decoration.set(out, true);
+}
+const rowField = StateField.define({
+  create: () => ({ rows: [], result: null, deco: Decoration.none }),
+  update(v, tr) {
+    let { rows, result } = v, changed = false;
+    for (const e of tr.effects) if (e.is(setRows)) { rows = e.value.rows || []; result = e.value.result; changed = true; }
+    if (tr.docChanged && !changed) { rows = rows.filter(r => !tr.changes.touchesRange(r.stmtFrom, r.stmtTo)).map(r => ({ ...r, from: tr.changes.mapPos(r.from), to: tr.changes.mapPos(r.to, 1), stmtFrom: tr.changes.mapPos(r.stmtFrom), stmtTo: tr.changes.mapPos(r.stmtTo, 1), codeFrom: r.codeFrom != null ? tr.changes.mapPos(r.codeFrom) : r.codeFrom, codeTo: r.codeTo != null ? tr.changes.mapPos(r.codeTo, 1) : r.codeTo, comment: r.comment ? { ...r.comment, from: tr.changes.mapPos(r.comment.from), to: tr.changes.mapPos(r.comment.to, 1) } : null })); changed = true; }
+    if (!changed && !tr.selection) return v;
+    return { rows, result, deco: rowDecorations(tr.state, rows, result) };
+  },
+  provide: (f) => EditorView.decorations.from(f, (v) => v.deco),
+});
 
 // a card with the description, number and use of a declared name, on hover
 const nameHover = hoverTooltip((v, pos) => {
@@ -217,6 +338,8 @@ const nameHover = hoverTooltip((v, pos) => {
 // ---- the checks, shown as underlines with hover cards and one-click fixes -------------------------------------
 let tabs = [], cur = null;                 // cur: the active tab
 let lastResult = null;
+// the view: columns (blocks with neat rows), cards (blocks, the text as it is) or plain text
+const viewMode = () => { const v = prefs.get('view', null); if (v) return v; return prefs.get('cards', true) ? 'columns' : 'plain'; };
 const offAll = () => new Set(prefs.get('off', []));
 const offFile = (tab) => new Set(prefs.get('off:' + tab.key, []));
 function runChecks(view) {
@@ -226,7 +349,7 @@ function runChecks(view) {
   try { r = lintMod(text, { readFile: includeReader(tab), off: new Set([...offAll(), ...offFile(tab)]) }); }
   catch (e) { console.error('Dynare notepad: the check failed', e); return []; }
   lastResult = r; tab.result = r;
-  setTimeout(() => { if (cur === tab && view.state.doc.toString() === text) { view.dispatch({ effects: [setSyms.of(symbolDecorations(text, r)), setCards.of(cardDecorations(view.state, r))] }); stickyHead(); drawProblems(); drawOutline(); drawCounts(); } }, 0);
+  setTimeout(() => { if (cur === tab && view.state.doc.toString() === text) { view.dispatch({ effects: [setSyms.of(symbolDecorations(text, r)), setCards.of(cardDecorations(view.state, r)), setRows.of({ rows: r.rows, result: r })] }); stickyHead(); drawProblems(); drawOutline(); drawCounts(); } }, 0);
   const len = view.state.doc.length;
   return r.diagnostics.map(d => ({
     from: Math.min(d.from, len), to: Math.min(Math.max(d.to, d.from), len), severity: d.severity,
@@ -311,7 +434,7 @@ const fb = findBar({
 function extensions() {
   return [
     lineNumbersFor(), highlightActiveLineGutter(), highlightSpecialChars(), history(), drawSelection(), rectangularSelection(), indentOnInput(), bracketMatching(), closeBrackets(),
-    highlightActiveLine(), highlightSelectionMatches(), fb.extension, lintGutter(), modLang, syntaxHighlighting(style), theme, symField, cardField, codeFolding({ placeholderDOM: (v, onclick) => h('span', { class: 'cm-foldPlaceholder', title: 'Folded: click to show', onClick: onclick }, '…') }), nameHover, indent, indentUnit.of('  '),
+    highlightActiveLine(), highlightSelectionMatches(), fb.extension, lintGutter(), modLang, syntaxHighlighting(style), theme, symField, cardField, rowField, codeFolding({ placeholderDOM: (v, onclick) => h('span', { class: 'cm-foldPlaceholder', title: 'Folded: click to show', onClick: onclick }, '…') }), nameHover, indent, indentUnit.of('  '),
     wrapC.of(prefs.get('wrap', false) ? EditorView.lineWrapping : []),
     autocompletion({ override: [completions], activateOnTyping: true, icons: true }),
     linter(runChecks, { delay: 350 }),
@@ -691,7 +814,12 @@ function copyLatex() {
   copyLatex.last = tex;
   navigator.clipboard?.writeText(tex).then(() => toast(`Copied ${out.length} equation${out.length === 1 ? '' : 's'} as LaTeX.`), () => modal({ title: 'LaTeX', body: h('textarea', { style: { width: '100%', height: '30vh', font: '12px var(--mono)' } }, tex), buttons: [{ label: 'Close' }] }));
 }
-function toggleCards() { prefs.set('cards', !prefs.get('cards', true)); if (!prefs.get('cards', true)) view.dispatch({ effects: unfoldAll(view.state) }); drawCardsNow(); toast(prefs.get('cards', true) ? 'Shown as blocks.' : 'Shown as plain text.'); }
+function toggleCards(to) {
+  const order = ['columns', 'cards', 'plain'], now = viewMode(), next = typeof to === 'string' ? to : order[(order.indexOf(now) + 1) % 3];
+  prefs.set('view', next); if (next === 'plain') view.dispatch({ effects: unfoldAll(view.state) });
+  if (cur?.result) view.dispatch({ effects: [setSyms.of(symbolDecorations(view.state.doc.toString(), cur.result)), setRows.of({ rows: cur.result.rows, result: cur.result })] });
+  drawCardsNow(); toast({ columns: 'Columns: neat rows; the line you edit shows its text.', cards: 'Blocks, with the text as it is.', plain: 'Plain text.' }[next]);
+}
 const unfoldAll = (state) => { const out = []; foldedRanges(state).between(0, state.doc.length, (a, b) => { out.push(unfoldEffect.of({ from: a, to: b })); }); return out; };
 async function makeLabels() {
   const r = cur?.result; if (!r) return;
@@ -730,7 +858,10 @@ $('moreBtn').onclick = () => menu($('moreBtn'), [
   { label: 'Copy as LaTeX', title: 'The selected equations (or the one at the cursor), for the paper', onClick: copyLatex, disabled: !cur },
   { label: 'Rename a name…', hint: 'F2', onClick: renameSymbol, disabled: !cur }, { label: 'Go to line…', hint: `${MOD}+G`, onClick: goToLine, disabled: !cur },
   { label: 'Make these Dynare labels…', title: 'C // consumption becomes C (long_name=\'consumption\'): Dynare then shows the description in its output', onClick: makeLabels, disabled: !cur },
-  '-', { label: (prefs.get('cards', true) ? '✓ ' : '') + 'Show as blocks', hint: `${MOD}+⇧+B`, onClick: toggleCards },
+  '-', { heading: `View (${MOD}+⇧+B switches)` },
+  { label: (viewMode() === 'columns' ? '✓ ' : '') + 'Columns', title: 'Blocks with neat rows: # · name · description …; the line you edit shows its text', onClick: () => toggleCards('columns') },
+  { label: (viewMode() === 'cards' ? '✓ ' : '') + 'Blocks, text as it is', onClick: () => toggleCards('cards') },
+  { label: (viewMode() === 'plain' ? '✓ ' : '') + 'Plain text', onClick: () => toggleCards('plain') },
   { label: (prefs.get('labels', true) ? '✓ ' : '') + 'Numbers and descriptions', title: 'variable 1, eq. 3 …, and comments read as descriptions', onClick: () => { prefs.set('labels', !prefs.get('labels', true)); if (cur?.result) view.dispatch({ effects: setSyms.of(symbolDecorations(view.state.doc.toString(), cur.result)) }); } },
   { label: (prefs.get('wrap', false) ? '✓ ' : '') + 'Wrap long lines', onClick: () => { const w = !prefs.get('wrap', false); prefs.set('wrap', w); view.dispatch({ effects: wrapC.reconfigure(w ? EditorView.lineWrapping : []) }); } },
   { label: (prefs.get('numbers', true) ? '✓ ' : '') + 'Line numbers', onClick: () => { const w = !prefs.get('numbers', true); prefs.set('numbers', w); view.dispatch({ effects: numC.reconfigure(w ? lineNumbers() : []) }); } },

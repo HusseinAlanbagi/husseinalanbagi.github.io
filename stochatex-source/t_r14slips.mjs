@@ -237,5 +237,20 @@ test('"Make these Dynare labels": comments become long_name, the number stays in
   const r2 = L.lintMod(t); assert.equal(r2.symbols.get('C').desc, 'consumption'); assert.deepEqual(r2.diagnostics.filter(d => d.severity === 'error').map(d => d.rule), []);
 });
 
+test('columns: each line of the file read as a row (declarations, values, equations, initval, shocks, estimated_params)', () => {
+  const T = DESC.replace('BETTA = 0.99;\n', 'BETTA = 0.99;\n').replace('end;\n\nshocks;', 'end;\n\ninitval;\n  C = 1; Y = 1;\nend;\n\nshocks;\n  var E; stderr 0.01;\nend;\n\nestimated_params;\n  ALPHA, beta_pdf, 0.3, 0.05;\n  stderr E, 0.01, 0, 1, inv_gamma_pdf, 0.01, 2;\nend;\n\nshocks;');
+  const r = L.lintMod(T), rows = r.rows, line = (x) => T.slice(x.from, x.to).trim();
+  const find = (txt) => rows.find(x => line(x) === txt);
+  assert.deepEqual(find('C           // consumption\t\t\t\t\t\t\t\t\t1') && find('C           // consumption\t\t\t\t\t\t\t\t\t1').items, ['C']);
+  assert.equal(find('var').kw, 'var'); assert.deepEqual(find('parameters ALPHA BETTA;').items, ['ALPHA', 'BETTA']);
+  assert.deepEqual(find('ALPHA = 0.3;').items.map(i => i.value), ['0.3']);
+  assert.equal(find('model;').type, 'head'); assert.equal(find('// Euler equation').type, 'faint', 'a comment that names the next equation is quiet');
+  const e2 = rows.filter(x => x.type === 'eq' && x.n === 2); assert.equal(e2.length, 1); assert.equal(e2[0].name, 'production');
+  assert.deepEqual(find('C = 1; Y = 1;').items.map(i => `${i.name}=${i.value}`), ['C=1', 'Y=1']);
+  assert.deepEqual(find('var E; stderr 0.01;').items[0], { names: ['E'], corr: false, variance: null, std: '0.01' });
+  const est = find('stderr E, 0.01, 0, 1, inv_gamma_pdf, 0.01, 2;'); assert.deepEqual([est.name, est.prior, est.mean, est.std, est.start, est.bounds], ['stderr E', 'inv_gamma', '0.01', '2', '0.01', '0 … 1']);
+  assert.ok(!rows.some(x => /stoch_simul/.test(line(x))), 'commands stay as code');
+  assert.ok(!L.lintMod('@#define n = 2\nvar y; varexo e;\nmodel;\ny = e;\nend;\n').rows.some(x => /@/.test(x)), 'macro lines stay as code');
+});
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
