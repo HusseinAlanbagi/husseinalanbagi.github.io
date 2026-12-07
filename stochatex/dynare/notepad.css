@@ -133,3 +133,8 @@ body.dp { margin: 0; display: flex; flex-direction: column; background: var(--pa
 .dp-title-card .raw { position: absolute; top: 8px; right: 10px; border: 0; background: none; font-size: 11.5px; color: var(--faint); padding: 2px 6px; }
 .dp-title-card .raw:hover { color: var(--ink); background: var(--panel-2); }
 .dp-outline button.o-title { font-weight: 600; color: var(--ink); font-family: var(--ui); }
+.dp-view { display: inline-flex; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; flex: none; }
+.dp-view button { border: 0; border-radius: 0; padding: 3px 11px; font-size: 12px; background: var(--paper); color: var(--muted); }
+.dp-view button + button { border-left: 1px solid var(--line); }
+.dp-view button.primary { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+@media (max-width: 900px) { .dp-view button { padding: 3px 7px; } }

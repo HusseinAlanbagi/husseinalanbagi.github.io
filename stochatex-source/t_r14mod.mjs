@@ -181,7 +181,8 @@ await p.evaluate((t) => window.__dynpad.open('bare.mod', t), 'var y; varexo e;\n
 await p.evaluate(() => window.__dynpad.titleSection()); await sleep(1200);
 ok(/^\/\/ ={73}\n\/\/ Title of the model\n/.test(await docNow()) && await p.evaluate(() => { const v = window.__dynpad.view, s = v.state.selection.main; return v.state.doc.sliceString(s.from, s.to) === 'Title of the model'; }), 'Add a title section puts one at the top, with the title selected');
 
-await p.evaluate(() => window.__dynpad.toggleCards('plain')); await sleep(300);
+await p.evaluate(() => [...document.querySelectorAll('#viewSw button')].find(b => b.textContent === 'Plain text').click()); await sleep(400);
+ok((await p.$$('.cm-dy-tag')).length === 0 && (await p.$$('.cm-dy-desc')).length === 0 && await p.$eval('#viewSw button.primary', e => e.textContent) === 'Plain text', 'the Plain text switch in the top bar: no tags or label styling either');
 ok((await p.$$('.dp-row')).length === 0 && (await p.$$('.cm-content .dp-card-head')).length === 0 && (await p.$$('.dp-title-card')).length === 0, 'Plain text: no rows, no cards, no title card');
 await p.evaluate(() => window.__dynpad.toggleCards('columns')); await sleep(300);
 

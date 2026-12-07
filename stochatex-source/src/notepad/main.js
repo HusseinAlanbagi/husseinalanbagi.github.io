@@ -134,7 +134,7 @@ function symbolDecorations(text, result) {
   for (const tk of tokenize(text)) if (tk.t === 'id') { const s = result.symbols.get(tk.v); if (s && MARK[s.type]) ranges.push(MARK[s.type].range(tk.from, tk.to)); }
   for (const l of result.lags) if (l.to <= text.length) ranges.push((l.lag > 0 ? LEAD : LAG).range(l.from, l.to));
   const rowAt = (pos) => viewMode() === 'columns' && (result.rows || []).some(r => pos >= r.from && pos <= r.to);
-  if (prefs.get('labels', true)) {
+  if (prefs.get('labels', true) && viewMode() !== 'plain') {
     for (const l of result.labels || []) {
       if (rowAt(l.at)) continue;
       const c = l.comment;
@@ -892,11 +892,17 @@ function copyLatex() {
   copyLatex.last = tex;
   navigator.clipboard?.writeText(tex).then(() => toast(`Copied ${out.length} equation${out.length === 1 ? '' : 's'} as LaTeX.`), () => modal({ title: 'LaTeX', body: h('textarea', { style: { width: '100%', height: '30vh', font: '12px var(--mono)' } }, tex), buttons: [{ label: 'Close' }] }));
 }
+const VIEWS = [['columns', 'Columns', 'Blocks with neat rows (# · description · name · value)'], ['cards', 'Blocks', 'Blocks, with the text as it is'], ['plain', 'Plain text', 'The whole file as plain text']];
+function drawViewSwitch() {
+  const now = viewMode();
+  $('viewSw').replaceChildren(...VIEWS.map(([k, label, title]) => h('button', { class: now === k ? 'primary' : '', 'aria-pressed': String(now === k), title: `${title} (${MOD}+Shift+B switches)`, onClick: () => toggleCards(k) }, label)));
+}
 function toggleCards(to) {
   const order = ['columns', 'cards', 'plain'], now = viewMode(), next = typeof to === 'string' ? to : order[(order.indexOf(now) + 1) % 3];
   prefs.set('view', next); if (next === 'plain') view.dispatch({ effects: unfoldAll(view.state) });
   if (cur?.result) view.dispatch({ effects: [setSyms.of(symbolDecorations(view.state.doc.toString(), cur.result)), setRows.of({ rows: cur.result.rows, result: cur.result })] });
-  drawCardsNow(); toast({ columns: 'Columns: neat rows; the line you edit shows its text.', cards: 'Blocks, with the text as it is.', plain: 'Plain text.' }[next]);
+  drawCardsNow(); drawViewSwitch(); view.requestMeasure();
+  if (typeof to !== 'string') toast({ columns: 'Columns', cards: 'Blocks, text as it is', plain: 'Plain text' }[next]);
 }
 const unfoldAll = (state) => { const out = []; foldedRanges(state).between(0, state.doc.length, (a, b) => { out.push(unfoldEffect.of({ from: a, to: b })); }); return out; };
 async function makeLabels() {
@@ -959,7 +965,7 @@ $('moreBtn').onclick = () => menu($('moreBtn'), [
 
 // ---- start: the folder, the tabs and the unsaved text from last time; a file asked for in the address -------------------
 (async function start() {
-  drawFolder(); drawWelcome();
+  drawFolder(); drawWelcome(); drawViewSwitch();
   const dir = await kv.get('folder');
   if (dir) { folder.dir = dir; folder.granted = await permission(dir, false); if (folder.granted) await listFolder(); drawFolder(); drawWelcome(); }
   const saved = (await kv.get('tabs')) || [];
