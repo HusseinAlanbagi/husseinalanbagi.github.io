@@ -13,7 +13,7 @@ import { highlightSelectionMatches } from '@codemirror/search';
 import { tags as t } from '@lezer/highlight';
 import { findBar } from '../findbar.js';
 import { h, icon, modal, toast, menu, promptBox, confirmBox, download } from '../ui.js';
-import { lintMod, contextAt, tokenize, commentsToLongNames } from '../../../stochatex/dynare/lib/mod-lint.js';
+import { lintMod, contextAt, tokenize, commentsToLongNames, headerTemplate } from '../../../stochatex/dynare/lib/mod-lint.js';
 import { BLOCKS, DECLS, COMMANDS, FUNCTIONS, SHOCK_WORDS, PRIORS } from '../../../stochatex/dynare/lib/dynare-words.js';
 import { parseMod, makePrinter } from '../../../stochatex/modules/lib/dynare.js';
 
@@ -238,6 +238,7 @@ function descChange(view, target, text) {
   const doc = view.state.doc, src = doc.toString(), r = cur?.result; if (!r) return null;
   const clean = text.replace(/\s+/g, ' ').trim();
   const rep = (from, to, insert) => ({ from, to, insert });
+  if (target.range) { if (src.slice(target.range.from, target.range.to) !== target.range.was) return null; return rep(target.range.from, target.range.to, clean); }
   if (target.eq) {
     const e = target.eq;
     if (e.descRange) { if (src.slice(e.descRange.from, e.descRange.to) !== (e.descFrom === 'tag' ? e.desc : src.slice(e.descRange.from, e.descRange.to))) return null; return rep(e.descRange.from, e.descRange.to, e.descFrom === 'tag' ? clean.replace(/'/g, "''") : clean); }
@@ -264,7 +265,7 @@ function editCell(view, el, current, target) {
     if (done) return; done = true;
     if (save && input.value.trim() !== (current || '').trim()) {
       const ch = descChange(view, target, input.value);
-      if (ch) { view.dispatch({ changes: ch, userEvent: 'input.description' }); toast('Description saved in the file. Ctrl+Z undoes it.'); }
+      if (ch) { view.dispatch({ changes: ch, userEvent: 'input.description' }); toast(target.range ? 'Saved in the title section. Ctrl+Z undoes it.' : 'Description saved in the file. Ctrl+Z undoes it.'); }
       else toast('Could not write this description here: edit it in the text.', 'err');
     } else { el.classList.remove('editing'); el.replaceChildren(current || ''); }
     view.focus();
@@ -344,10 +345,32 @@ class RowWidget extends WidgetType {
   }
   ignoreEvent(e) { return !!(e.target && e.target.closest && e.target.closest('.ds.ed, .dp-desc-in')); }
 }
+// the title section at the top of the file, shown as a title card; each piece is edited where it is shown
+class TitleCard extends WidgetType {
+  constructor(hd) { super(); this.hd = hd; this.key = JSON.stringify(hd); }
+  eq(o) { return o.key === this.key; }
+  toDOM(view) {
+    const hd = this.hd;
+    const ed = (cls, text, from, placeholder) => {
+      const el = h('div', { class: cls + ' ed' + (text ? '' : ' none'), title: 'Click to edit', 'data-empty': placeholder }, text || '');
+      el.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); if (!el.classList.contains('editing')) editCell(view, el, text, { range: { from, to: from + (text || '').length, was: text || '' } }); });
+      return el;
+    };
+    return h('div', { class: 'dp-title-card' },
+      ed('tt', hd.title, hd.titleFrom, 'Title of the model'),
+      ...hd.desc.map(d => ed('dl', d.text, d.from, '')),
+      hd.fields.length ? h('div', { class: 'fl' }, ...hd.fields.flatMap(f => [h('span', { class: 'k' }, f.key), ed('v', f.value, f.from, 'add')])) : null,
+      h('button', { class: 'raw', title: 'Edit the comment lines themselves', onMousedown: (e) => { e.preventDefault(); e.stopPropagation(); view.dispatch({ selection: { anchor: hd.titleFrom ?? hd.from } }); view.focus(); } }, 'Edit as text'));
+  }
+  ignoreEvent() { return true; }
+}
 const FAINT_LINE = Decoration.line({ class: 'dp-faint-line' });
 function rowDecorations(state, rows, result) {
-  if (viewMode() !== 'columns' || !rows?.length || !result) return Decoration.none;
+  if (viewMode() === 'plain' || !result) return Decoration.none;
   const doc = state.doc, sel = state.selection.ranges, text = doc.toString(), out = [];
+  const hd = result.header;
+  if (hd && hd.to <= doc.length && !sel.some(x => x.head >= hd.from && x.head <= hd.to || x.anchor >= hd.from && x.anchor <= hd.to)) out.push(Decoration.replace({ widget: new TitleCard(hd), block: true }).range(hd.from, hd.to));
+  if (viewMode() !== 'columns' || !rows?.length) return Decoration.set(out, true);
   const raw = (r) => sel.some(x => (x.head >= r.stmtFrom && x.head <= r.stmtTo) || (x.anchor >= r.stmtFrom && x.anchor <= r.stmtTo) || (x.from < r.stmtFrom && x.to > r.stmtTo));
   let prevTable = null, prevTo = -2;
   for (const r of rows) {
@@ -370,6 +393,7 @@ const rowField = StateField.define({
   update(v, tr) {
     let { rows, result } = v, changed = false;
     for (const e of tr.effects) if (e.is(setRows)) { rows = e.value.rows || []; result = e.value.result; changed = true; }
+    if (tr.docChanged && !changed && result?.header) { const hd = result.header; result = tr.changes.touchesRange(hd.from, hd.to) ? { ...result, header: null } : { ...result, header: { ...hd, from: tr.changes.mapPos(hd.from), to: tr.changes.mapPos(hd.to, 1), titleFrom: hd.titleFrom != null ? tr.changes.mapPos(hd.titleFrom) : null, desc: hd.desc.map(d => ({ ...d, from: tr.changes.mapPos(d.from) })), fields: hd.fields.map(f => ({ ...f, from: tr.changes.mapPos(f.from) })) } }; }
     if (tr.docChanged && !changed) { rows = rows.filter(r => !tr.changes.touchesRange(r.stmtFrom, r.stmtTo)).map(r => ({ ...r, from: tr.changes.mapPos(r.from), to: tr.changes.mapPos(r.to, 1), stmtFrom: tr.changes.mapPos(r.stmtFrom), stmtTo: tr.changes.mapPos(r.stmtTo, 1), codeFrom: r.codeFrom != null ? tr.changes.mapPos(r.codeFrom) : r.codeFrom, codeTo: r.codeTo != null ? tr.changes.mapPos(r.codeTo, 1) : r.codeTo, comment: r.comment ? { ...r.comment, from: tr.changes.mapPos(r.comment.from), to: tr.changes.mapPos(r.comment.to, 1) } : null })); changed = true; }
     if (!changed && !tr.selection) return v;
     return { rows, result, deco: rowDecorations(tr.state, rows, result) };
@@ -634,11 +658,11 @@ async function newFile(inFolder = false) {
   if (!/\.\w+$/.test(name)) name += '.mod';
   if (inFolder && folder.dir && folder.granted) {
     if (folder.files.some(f => f.path.toLowerCase() === name.toLowerCase())) return toast(`${name} already exists in the folder.`, 'err');
-    try { const parts = name.split('/'); let dir = folder.dir; for (const p of parts.slice(0, -1)) dir = await dir.getDirectoryHandle(p, { create: true }); const hd = await dir.getFileHandle(parts.pop(), { create: true }); const w = await hd.createWritable(); await w.write(''); await w.close(); await listFolder(); await openFolderFile(name); }
+    try { const parts = name.split('/'); let dir = folder.dir; for (const p of parts.slice(0, -1)) dir = await dir.getDirectoryHandle(p, { create: true }); const hd = await dir.getFileHandle(parts.pop(), { create: true }); const w = await hd.createWritable(); await w.write(headerTemplate()); await w.close(); await listFolder(); await openFolderFile(name); }
     catch (e) { toast(`Could not create ${name}: ${e.message}`, 'err'); }
     return;
   }
-  addTab({ key: 'new:' + Date.now().toString(36), kind: 'new', name, path: name, saved: '' }, '');
+  addTab({ key: 'new:' + Date.now().toString(36), kind: 'new', name, path: name, saved: '' }, headerTemplate());
 }
 
 // ---- saving ----------------------------------------------------------------------------------------------------
@@ -882,6 +906,14 @@ async function makeLabels() {
   if (!(await confirmBox('Make these Dynare labels', `${n} description${n === 1 ? '' : 's'} from comments become long_name='…' after the name (a typed number stays in the comment). Dynare then uses them in its output and LaTeX tables. Ctrl+Z undoes it.`, 'Make labels'))) return;
   view.dispatch({ changes: changes.sort((a, b) => a.from - b.from), userEvent: 'input.labels' }); view.focus();
 }
+function titleSection() {
+  if (!cur) return;
+  const hd = cur.result?.header;
+  if (hd) { view.dispatch({ effects: EditorView.scrollIntoView(hd.from, { y: 'start' }) }); return; }
+  const t = headerTemplate(), at = /^\s*$/.test(view.state.doc.toString()) ? 0 : 0;
+  view.dispatch({ changes: { from: at, insert: t }, selection: { anchor: at + t.indexOf('Title of the model'), head: at + t.indexOf('Title of the model') + 18 }, userEvent: 'input.title' });
+  view.focus(); toast('Title section added: write the title, then the other lines. Ctrl+Z removes it.');
+}
 function checksOff() {
   const all = [...offAll()], file = cur ? [...offFile(cur)] : [];
   if (!all.length && !file.length) return toast('No checks are switched off.');
@@ -910,6 +942,7 @@ $('moreBtn').onclick = () => menu($('moreBtn'), [
   '-', { label: 'Tidy the layout', title: 'Indent blocks, one equation per line, spaces around =', onClick: tidy, disabled: !cur },
   { label: 'Copy as LaTeX', title: 'The selected equations (or the one at the cursor), for the paper', onClick: copyLatex, disabled: !cur },
   { label: 'Rename a name…', hint: 'F2', onClick: renameSymbol, disabled: !cur }, { label: 'Go to line…', hint: `${MOD}+G`, onClick: goToLine, disabled: !cur },
+  { label: cur?.result?.header ? 'Go to the title section' : 'Add a title section', title: 'A ruled comment block at the top: title, what the model is about, author, university, date', onClick: titleSection, disabled: !cur },
   { label: 'Make these Dynare labels…', title: 'C // consumption becomes C (long_name=\'consumption\'): Dynare then shows the description in its output', onClick: makeLabels, disabled: !cur },
   '-', { heading: `View (${MOD}+⇧+B switches)` },
   { label: (viewMode() === 'columns' ? '✓ ' : '') + 'Columns', title: 'Blocks with neat rows: # · name · description …; the line you edit shows its text', onClick: () => toggleCards('columns') },
@@ -952,6 +985,6 @@ $('moreBtn').onclick = () => menu($('moreBtn'), [
   if (q.get('project') && q.get('file')) { await openProjectFile(q.get('project'), q.get('file'), q.get('name')); window.history.replaceState(null, '', location.pathname); }
   else { const a = tabs.find(x => x.key === prefs.get('active')); if (a) switchTo(a); }
   drawWelcome();
-  window.__dynpad = { toggleCards, makeLabels, view, tabs: () => tabs, cur: () => cur, folder, result: () => cur?.result, lint: lintMod, linkFolder, openFolderFile, save, tidy, copyLatex, refresh: async () => { for (const tb of [...tabs]) await refreshTab(tb); }, open: (name, text) => addTab({ key: 'new:' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), kind: 'new', name, path: name, saved: '' }, text) };
+  window.__dynpad = { titleSection, toggleCards, makeLabels, view, tabs: () => tabs, cur: () => cur, folder, result: () => cur?.result, lint: lintMod, linkFolder, openFolderFile, save, tidy, copyLatex, refresh: async () => { for (const tb of [...tabs]) await refreshTab(tb); }, open: (name, text) => addTab({ key: 'new:' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), kind: 'new', name, path: name, saved: '' }, text) };
   document.body.classList.add('ready');
 })();

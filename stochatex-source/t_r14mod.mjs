@@ -163,8 +163,26 @@ await p.keyboard.down('Control'); await p.keyboard.press('z'); await p.keyboard.
 ok(/\[name='Capital'\]/.test(await docNow()), 'Ctrl+Z undoes it');
 await p.screenshot({ path: '/tmp/r14_unified.png' });
 
+
+// 3g. the title section
+const HEADED = "// =========================================================================\n// Standard New Keynesian\n// Wholesale (intermediate-good) producers: perfectly competitive\n// Author: A. Researcher\n// University: Some University\n// =========================================================================\nvar y; varexo e;\nmodel;\ny = e;\nend;\n";
+await p.evaluate((t) => window.__dynpad.open('headed.mod', t), HEADED); await sleep(1200);
+await p.evaluate(() => { const v = window.__dynpad.view; v.dispatch({ selection: { anchor: v.state.doc.length } }); }); await sleep(300);
+const tcard = await p.$eval('.dp-title-card', e => ({ t: e.querySelector('.tt').textContent, d: [...e.querySelectorAll('.dl')].map(x => x.textContent), f: [...e.querySelectorAll('.fl > *')].map(x => x.textContent) }));
+ok(tcard.t === 'Standard New Keynesian' && tcard.d[0].startsWith('Wholesale') && tcard.f.join('|') === 'Author|A. Researcher|University|Some University', 'the title section shows as a title card: ' + JSON.stringify(tcard));
+await p.screenshot({ path: '/tmp/r14_title.png' });
+await p.evaluate(() => document.querySelector('.dp-title-card .tt').dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))); await sleep(200);
+await p.evaluate(() => document.querySelector('.dp-desc-in').select()); await p.keyboard.type('A small New Keynesian model'); await p.keyboard.press('Enter'); await sleep(1200);
+ok((await docNow()).includes('// A small New Keynesian model\n'), 'the title is edited on the card and written into the comment');
+await p.evaluate(() => document.querySelectorAll('.dp-title-card .fl .v')[1].dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))); await sleep(200);
+await p.evaluate(() => document.querySelector('.dp-desc-in').select()); await p.keyboard.type('University of Baghdad'); await p.keyboard.press('Enter'); await sleep(1200);
+ok((await docNow()).includes('// University: University of Baghdad\n'), 'a field is edited the same way');
+await p.evaluate((t) => window.__dynpad.open('bare.mod', t), 'var y; varexo e;\nmodel;\ny = e;\nend;\n'); await sleep(900);
+await p.evaluate(() => window.__dynpad.titleSection()); await sleep(1200);
+ok(/^\/\/ ={73}\n\/\/ Title of the model\n/.test(await docNow()) && await p.evaluate(() => { const v = window.__dynpad.view, s = v.state.selection.main; return v.state.doc.sliceString(s.from, s.to) === 'Title of the model'; }), 'Add a title section puts one at the top, with the title selected');
+
 await p.evaluate(() => window.__dynpad.toggleCards('plain')); await sleep(300);
-ok((await p.$$('.dp-row')).length === 0 && (await p.$$('.cm-content .dp-card-head')).length === 0, 'Plain text: no rows, no cards');
+ok((await p.$$('.dp-row')).length === 0 && (await p.$$('.cm-content .dp-card-head')).length === 0 && (await p.$$('.dp-title-card')).length === 0, 'Plain text: no rows, no cards, no title card');
 await p.evaluate(() => window.__dynpad.toggleCards('columns')); await sleep(300);
 
 // 4. dark theme, from StochaTeX's Appearance setting

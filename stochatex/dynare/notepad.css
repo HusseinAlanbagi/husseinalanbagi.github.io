@@ -119,3 +119,17 @@ body.dp { margin: 0; display: flex; flex-direction: column; background: var(--pa
 .dp-row .ds.none:hover::before { content: attr(data-empty); color: var(--faint); font-style: italic; }
 .dp-row .ds.editing { overflow: visible; background: none; }
 .dp-desc-in { width: 100%; height: 22px; font: 13px var(--ui); padding: 0 6px; border: 1px solid var(--accent); border-radius: 4px; background: var(--paper); color: var(--ink); outline: none; }
+/* the title section */
+.dp-title-card { margin: 10px 14px 6px 0; padding: 16px 20px 14px; border: 1px solid var(--line); border-top: 3px solid var(--accent); border-radius: 8px; background: var(--card-bg); font-family: var(--ui); position: relative; }
+.dp-title-card .tt { font-size: 19px; font-weight: 600; color: var(--ink); line-height: 1.35; margin-bottom: 4px; }
+.dp-title-card .dl { font-size: 13.5px; color: var(--muted); line-height: 1.55; }
+.dp-title-card .fl { display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: 14px; row-gap: 2px; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); font-size: 13px; }
+.dp-title-card .fl .k { color: var(--faint); font-size: 12px; } .dp-title-card .fl .v { color: var(--ink); }
+.dp-title-card .ed { cursor: text; border-radius: 4px; padding: 0 4px; margin-left: -4px; min-height: 1.3em; }
+.dp-title-card .ed:hover { background: var(--accent-soft); }
+.dp-title-card .ed.none:hover::before { content: attr(data-empty); color: var(--faint); font-style: italic; }
+.dp-title-card .ed.editing { background: none; }
+.dp-title-card .tt .dp-desc-in { font-size: 17px; height: 30px; font-weight: 600; }
+.dp-title-card .raw { position: absolute; top: 8px; right: 10px; border: 0; background: none; font-size: 11.5px; color: var(--faint); padding: 2px 6px; }
+.dp-title-card .raw:hover { color: var(--ink); background: var(--panel-2); }
+.dp-outline button.o-title { font-weight: 600; color: var(--ink); font-family: var(--ui); }

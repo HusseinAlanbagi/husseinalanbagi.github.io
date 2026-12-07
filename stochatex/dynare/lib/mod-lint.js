@@ -752,6 +752,7 @@ export function lintMod(source, { readFile, off = new Set() } = {}) {
   // ---- sections: the file as blocks (cards) ----------------------------------------------------------------------
   // Each Dynare block is a card; declarations, parameter values and commands between blocks are grouped in cards of
   // their own. Comment lines right above a card (no blank line between) belong to it, and the last one is its title.
+  const header = parseHeader(source);
   const sections = [];
   { let curSec = null;
     const push = (kind, name, fromT, toT) => {
@@ -781,7 +782,7 @@ export function lintMod(source, { readFile, off = new Set() } = {}) {
     let from = sec.from, title = null;
     while (from > 0) {
       const ln = lineOfPos(from - 1);
-      if (ln.from <= prevTo || !/^\s*(\/\/|%)/.test(ln.text)) break;
+      if (ln.from <= prevTo || !/^\s*(\/\/|%)/.test(ln.text) || (header && ln.from <= header.to)) break;
       if (!title) { const t = ln.text.replace(/^\s*(\/\/+|%+)/, '').replace(/^[\s\-=*#~_]+|[\s\-=*#~_]+$/g, ''); if (t) title = t; }
       from = ln.from;
     }
@@ -831,7 +832,7 @@ export function lintMod(source, { readFile, off = new Set() } = {}) {
       const push = (r) => rows.push({ ...base, ...r, stmtFrom: Math.min(...here.map(x => x.from), ln.from), stmtTo: Math.max(...here.map(x => x.to), ln.to) });
       const whole = here.every(x => x.from >= ln.from && x.to <= ln.to);
       const sec = inSec(ln.from);
-      if (/@/.test(ln.text)) { pos = next; continue; }
+      if (/@/.test(ln.text) || (header && ln.from >= header.from && ln.from <= header.to)) { pos = next; continue; }
       if (!here.length) {
         if (com && !/\S/.test(code) && sec && sec.title && rows.every(x => x.from < sec.from || x.from > sec.to) && !(sec.kind === 'block' && ln.from > sec.from && false)) {
           // comment lines at the top of a card: the last one is the card's title
@@ -928,9 +929,55 @@ export function lintMod(source, { readFile, off = new Set() } = {}) {
     .map(x => { if (!x.eq || x.label) return x; const e = source.indexOf('\n', x.from); const line = source.slice(x.from, e < 0 ? source.length : e).trim(); return { ...x, label: line.length > 48 ? line.slice(0, 46) + '…' : line }; });
   const outl = mapList(outline).map(o => { if (!o.eq) return o; const e = eqInfo.find(x => x.from === o.from); return e ? { ...o, label: `${e.n}${e.last > e.n ? '–' + e.last : ''}. ${e.desc || o.label}` } : o; });
   return {
-    diagnostics: out, symbols, lags, blocks: mapList(blocks), outline: outl, macro, labels, equations: eqInfo, sections, rows,
+    diagnostics: out, symbols, lags, blocks: mapList(blocks), outline: header ? [{ kind: 'title', label: header.title || 'Title', from: header.from }, ...outl] : outl, header, macro, labels, equations: eqInfo, sections, rows,
     stats: { equations: nEq, endogenous: endo.length, shocks: exo.length, parameters: params.length },
   };
+}
+
+// ---- the title section ----------------------------------------------------------------------------------------
+// A comment block at the top of the file between two ruled lines (// ===== or // -----, five or more): its first line
+// is the title, lines such as "Author: …" or "University: …" are fields, and the other lines describe the model.
+const RULE = /^\s*(?:\/\/+|%+)\s*[=\-*#~_]{5,}\s*$/;
+const FIELD_KEYS = /^(authors?|names?|by|university|universities|institution|affiliation|department|faculty|school|supervisors?|e-?mail|contact|date|created|updated|last updated|version|dynare|matlab|octave|notes?|references?|paper|source|licen[cs]e|project|title|model|description|status|data|calibration|estimation)$/i;
+export function parseHeader(source) {
+  const lines = []; let p = 0;
+  while (p <= source.length) { const e = source.indexOf('\n', p); const end = e < 0 ? source.length : e; lines.push({ from: p, to: end, text: source.slice(p, end) }); if (e < 0) break; p = e + 1; }
+  let i = 0; while (i < lines.length && !lines[i].text.trim()) i++;
+  if (i >= lines.length || !RULE.test(lines[i].text)) return null;
+  const start = i, body = [];
+  let end = -1;
+  for (let j = i + 1; j < lines.length && j < i + 60; j++) {
+    const t = lines[j].text;
+    if (RULE.test(t)) { end = j; break; }
+    if (!/^\s*(\/\/|%)/.test(t)) return null;            // the block must be comments only
+    // a closing rule written at the end of the last line: "// notes ====="
+    const tail = /^(.*?)\s*[=]{5,}\s*$/.exec(t);
+    if (tail && /\S/.test(tail[1].replace(/^\s*(\/\/+|%+)/, ''))) { body.push({ ...lines[j], text: tail[1], ruleAfter: true }); end = j; break; }
+    body.push(lines[j]);
+  }
+  if (end < 0) return null;
+  const h = { from: lines[start].from, to: lines[end].to, title: null, desc: [], fields: [] };
+  for (const l of body) {
+    const raw = l.text.replace(/^\s*(\/\/+|%+)\s?/, ''), t = raw.trim();
+    if (!t) continue;
+    const textFrom = l.from + l.text.indexOf(t);
+    const f = /^([A-Za-z][\w .\-]{0,24}?)\s*:\s*(.*)$/.exec(t);
+    if (f && FIELD_KEYS.test(f[1].trim())) {
+      const k = f[1].trim();
+      if (/^title$/i.test(k) && !h.title) { h.title = f[2].trim(); h.titleFrom = textFrom + t.indexOf(f[2]); continue; }
+      h.fields.push({ key: k[0].toUpperCase() + k.slice(1), value: f[2].trim(), from: textFrom + t.lastIndexOf(f[2]), line: l.from });
+      continue;
+    }
+    if (!h.title) { h.title = t; h.titleFrom = textFrom; continue; }
+    h.desc.push({ text: t, from: textFrom });
+  }
+  return h;
+}
+const ordinal = (d) => { const s = ['th', 'st', 'nd', 'rd'], v = d % 100; return d + (s[(v - 20) % 10] || s[v] || s[0]); };
+export function headerTemplate(date = new Date()) {
+  const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  const rule = '// ' + '='.repeat(73);
+  return [rule, '// Title of the model', '// What the model is about, in a line or two', '// Author: ', '// University: ', `// Date: ${ordinal(date.getDate())} ${months[date.getMonth()]} ${date.getFullYear()}`, '// Dynare: 7.2', rule, '', ''].join('\n');
 }
 
 // Dynare's own labels: "C // consumption 1" -> "C (long_name='consumption')". Returns the changes.

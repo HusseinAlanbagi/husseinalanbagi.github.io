@@ -252,5 +252,27 @@ test('columns: each line of the file read as a row (declarations, values, equati
   assert.ok(!rows.some(x => /stoch_simul/.test(line(x))), 'commands stay as code');
   assert.ok(!L.lintMod('@#define n = 2\nvar y; varexo e;\nmodel;\ny = e;\nend;\n').rows.some(x => /@/.test(x)), 'macro lines stay as code');
 });
+const HEAD = `// =========================================================================
+// Standard New Keynesian
+// Wholesale (intermediate-good) producers: perfectly competitive
+// Retailers (final-good producers): monopolistically competitive, Calvo pricing
+// Author: A. Researcher
+// University: Some University
+//any other useful info =========================================================================
+var y; varexo e;
+model;
+y = e;
+end;
+`;
+test('the title section: title, description lines and fields; not part of the first card', () => {
+  const r = L.lintMod(HEAD), h = r.header;
+  assert.equal(h.title, 'Standard New Keynesian'); assert.equal(HEAD.slice(h.titleFrom, h.titleFrom + h.title.length), h.title);
+  assert.deepEqual(h.desc.map(d => d.text), ['Wholesale (intermediate-good) producers: perfectly competitive', 'Retailers (final-good producers): monopolistically competitive, Calvo pricing', 'any other useful info']);
+  assert.deepEqual(h.fields.map(f => `${f.key}=${f.value}`), ['Author=A. Researcher', 'University=Some University']);
+  assert.ok(r.sections[0].from > h.to && !r.sections[0].title, 'the first card starts after it');
+  assert.equal(r.outline[0].label, 'Standard New Keynesian');
+  assert.equal(L.parseHeader('// just a comment\nvar y;\n'), null);
+  const tpl = L.headerTemplate(new Date(2026, 11, 7)); assert.match(tpl, /Date: 7th December 2026/); assert.equal(L.parseHeader(tpl + 'var y;\n').title, 'Title of the model');
+});
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
