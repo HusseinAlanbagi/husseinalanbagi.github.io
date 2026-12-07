@@ -232,6 +232,47 @@ function codeSpans(text, syms) {
   if (at < text.length) out.push(document.createTextNode(text.slice(at)));
   return out;
 }
+// a description, edited where it is shown: written back where it lives in the file (the comment on the declaration,
+// the long_name, the equation's tag or comment), or added (a // comment, or long_name on a line with several names)
+function descChange(view, target, text) {
+  const doc = view.state.doc, src = doc.toString(), r = cur?.result; if (!r) return null;
+  const clean = text.replace(/\s+/g, ' ').trim();
+  const rep = (from, to, insert) => ({ from, to, insert });
+  if (target.eq) {
+    const e = target.eq;
+    if (e.descRange) { if (src.slice(e.descRange.from, e.descRange.to) !== (e.descFrom === 'tag' ? e.desc : src.slice(e.descRange.from, e.descRange.to))) return null; return rep(e.descRange.from, e.descRange.to, e.descFrom === 'tag' ? clean.replace(/'/g, "''") : clean); }
+    if (e.addAt != null && clean) return rep(e.addAt, e.addAt, '  // ' + clean);
+    return null;
+  }
+  if (target.comment) { const c = target.comment; if (src.slice(c.descFrom, c.descTo) !== (c.desc || '')) return null; return rep(c.descFrom, c.descTo, clean + (c.num != null && c.descTo === c.numFrom && clean ? ' ' : '')); }
+  const sy = r.symbols.get(target.sym); if (!sy || !sy.decl) return null;
+  const c = sy.comment;
+  if (c) { if (src.slice(c.descFrom, c.descTo) !== (c.desc || '')) return null; return rep(c.descFrom, c.descTo, clean + (c.num != null && c.descTo === c.numFrom && clean ? ' ' : '')); }
+  if (sy.longName != null) {
+    const m = /^\s*\(\s*long_name\s*=\s*'((?:[^']|'')*)'/.exec(src.slice(sy.decl.to, sy.decl.to + 400));
+    if (m) { const at = sy.decl.to + m[0].length - 1 - m[1].length; return rep(at, at + m[1].length, clean.replace(/'/g, "''")); }
+  }
+  if (!clean) return null;
+  if (sy.alone && sy.lineEnd != null) return rep(sy.lineEnd, sy.lineEnd, '  // ' + clean);
+  return rep(sy.decl.to, sy.decl.to, ` (long_name='${clean.replace(/'/g, "''")}')`);
+}
+function editCell(view, el, current, target) {
+  const input = h('input', { class: 'dp-desc-in', type: 'text', value: current || '', placeholder: 'Description', 'aria-label': 'Description' });
+  el.replaceChildren(input); el.classList.add('editing');
+  let done = false;
+  const finish = (save) => {
+    if (done) return; done = true;
+    if (save && input.value.trim() !== (current || '').trim()) {
+      const ch = descChange(view, target, input.value);
+      if (ch) { view.dispatch({ changes: ch, userEvent: 'input.description' }); toast('Description saved in the file. Ctrl+Z undoes it.'); }
+      else toast('Could not write this description here: edit it in the text.', 'err');
+    } else { el.classList.remove('editing'); el.replaceChildren(current || ''); }
+    view.focus();
+  };
+  input.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); finish(true); } else if (e.key === 'Escape') { e.preventDefault(); finish(false); } });
+  input.addEventListener('blur', () => finish(true));
+  setTimeout(() => { input.focus(); input.select(); }, 0);
+}
 class RowWidget extends WidgetType {
   constructor(row, header, diag, result, text) { super(); this.row = row; this.header = header; this.diag = diag; this.result = result; this.text = text; this.key = JSON.stringify([row, header, diag && [diag.severity, diag.title], text]); }
   eq(o) { return o.key === this.key; }
@@ -239,57 +280,69 @@ class RowWidget extends WidgetType {
     const r = this.row, syms = this.result.symbols, tbl = r.type === 'head' ? headTable(r.block) : TABLE[r.type];
     const go = (pos) => (e) => { e.preventDefault(); view.dispatch({ selection: { anchor: Math.min(pos, view.state.doc.length) } }); view.focus(); };
     const cell = (cls, content, pos, title) => h('span', { class: 'c ' + cls, title: title || '', onMousedown: go(pos ?? r.from) }, content);
-    const sev = this.diag ? ' ' + this.diag.severity : '';
-    const num = (n, bad, title) => cell('n' + (bad ? ' bad' : '') + sev, n == null ? '' : String(n), r.from, this.diag ? this.diag.title : title);
+    // the description: same place in every table (right after #), and editable
+    const dcell = (text, target) => {
+      const el = h('span', { class: 'c ds ed' + (text ? '' : ' none'), title: 'Click to edit the description', 'data-empty': text ? null : 'add a description' }, text || '');
+      el.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); if (!el.classList.contains('editing')) editCell(view, el, text, target); });
+      return el;
+    };
+    const num = (n, bad, title) => cell('n' + (bad ? ' bad' : ''), n == null ? '' : String(n), r.from, title);
     const box = h('span', { class: 'dp-row t-' + (tbl || 'x') + (r.type === 'note' ? ' note' : '') });
     const headRow = (...cols) => box.append(h('span', { class: 'hd', onMousedown: go(r.from) }, ...cols.map(c => h('span', { class: 'c' }, c))));
-    const desc = (name) => syms.get(name)?.desc || '';
+    const tcls = (t) => 'cm-dy-' + (t === 'exo_det' ? 'exo' : t === 'trend' ? 'endo' : t);
+    const symDesc = (n) => syms.get(n)?.desc || '';
     if (r.type === 'decl') {
       const kind = r.kind;
-      if (this.header) headRow('#', `${PLURAL[kind] || r.kw} · ${[...syms.values()].filter(v => v.type === kind).length}`, 'Description', 'Equations');
+      if (this.header) headRow('#', 'Description', `${PLURAL[kind] || r.kw} · ${[...syms.values()].filter(v => v.type === kind).length}`, 'Equations');
       for (const n of r.items) {
         const sy = syms.get(n) || {}, c = sy.comment, bad = c && c.num != null && c.num !== sy.number;
-        box.append(h('span', { class: 'rw' }, num(sy.number, bad, bad ? `Your comment says ${c.num}; in the order of the declarations ${n} is ${sy.number}` : ''), cell('nm cm-dy-' + (sy.type === 'exo_det' ? 'exo' : sy.type), n, sy.decl?.from),
-          cell('ds', sy.desc || '', c ? c.descFrom : sy.decl?.to, sy.longName ? `long_name: ${sy.longName}` : ''), cell('ct', sy.type === 'param' || sy.type === 'local' ? (sy.eqs ? String(sy.eqs) : '–') : String(sy.eqs ?? 0), sy.decl?.from, 'In how many model equations')));
+        box.append(h('span', { class: 'rw' }, num(sy.number, bad, bad ? `Your comment says ${c.num}; in the order of the declarations ${n} is ${sy.number}` : ''),
+          dcell(sy.desc || '', { sym: n }), cell('nm ' + tcls(sy.type), n, sy.decl?.from),
+          cell('ct', sy.type === 'param' || sy.type === 'local' ? (sy.eqs ? String(sy.eqs) : '–') : String(sy.eqs ?? 0), sy.decl?.from, 'In how many model equations')));
       }
       if (!r.items.length && !this.header) box.classList.add('empty');
       return box;
     }
     if (r.type === 'calib') {
-      if (this.header) headRow('#', 'Parameter', 'Value', 'Description');
-      for (const it of r.items) { const sy = syms.get(it.name) || {}; box.append(h('span', { class: 'rw' }, num(sy.number), cell('nm cm-dy-param', it.name, r.from), cell('vl', codeSpans(it.value, syms), it.valueFrom), cell('ds', sy.desc || (r.items.length === 1 ? r.comment?.desc || '' : ''), r.comment ? r.comment.from : r.to))); }
+      if (this.header) headRow('#', 'Description', 'Parameter', 'Value');
+      for (const it of r.items) {
+        const sy = syms.get(it.name) || {}, own = sy.desc, lineDesc = r.items.length === 1 && r.comment?.desc;
+        box.append(h('span', { class: 'rw' }, num(sy.number), dcell(own || lineDesc || '', own || !lineDesc ? { sym: it.name } : { comment: r.comment }), cell('nm cm-dy-param', it.name, r.from), cell('vl', codeSpans(it.value, syms), it.valueFrom)));
+      }
       return box;
     }
     if (r.type === 'head') {
       const t = headTable(r.block);
-      if (t === 'eq') headRow('#', 'Name', 'Equation');
-      else if (t === 'shock') headRow('#', 'Shock', 'Std. error', 'Description');
-      else if (t === 'assign') headRow('#', 'Variable', r.block === 'steady_state_model' ? 'Steady state' : 'Value', 'Description');
-      else if (t === 'estim') headRow('Parameter', 'Prior', 'Mean', 'Std. dev.', 'Start', 'Bounds');
+      if (t === 'eq') headRow('#', 'Description', 'Equation');
+      else if (t === 'shock') headRow('#', 'Description', 'Shock', 'Std. error');
+      else if (t === 'assign') headRow('#', 'Description', 'Variable', r.block === 'steady_state_model' ? 'Steady state' : 'Value');
+      else if (t === 'estim') headRow('#', 'Description', 'Parameter', 'Prior', 'Mean', 'Std. dev.', 'Start', 'Bounds');
       return box;
     }
     if (r.type === 'note') { box.append(h('span', { class: 'rw' }, cell('n', ''), cell('nt', r.text, r.comment?.from))); return box; }
     if (r.type === 'eq') {
       const label = r.local != null ? (r.first ? '#' : '') : (r.first && r.n != null ? (r.last > r.n ? `${r.n}–${r.last}` : String(r.n)) : '');
-      box.append(h('span', { class: 'rw' }, num(label || null), cell('nm' + (r.local != null ? ' cm-dy-local' : ''), r.first ? (r.local != null ? r.local : r.name || '') : '', r.from, r.name || ''), cell('eqt', codeSpans(this.text.slice(r.codeFrom - r.from, r.codeTo - r.from).replace(/\s*;\s*$/, ''), syms), r.codeFrom)));
+      const e = (this.result.equations || []).find(x => x.from === r.eqFrom);
+      const d = r.local != null ? cell('nm cm-dy-local', r.first ? `# ${r.local}` : '', r.from) : r.first && e ? dcell(r.name || '', { eq: e }) : cell('ds', '', r.from);
+      box.append(h('span', { class: 'rw' }, num(label || null), d, cell('eqt', codeSpans(this.text.slice(r.codeFrom - r.from, r.codeTo - r.from).replace(/\s*;\s*$/, ''), syms), r.codeFrom)));
       return box;
     }
     if (r.type === 'shock') {
-      for (const it of r.items) { const n0 = it.names[0], sy = syms.get(n0) || {}; box.append(h('span', { class: 'rw' }, num(it.corr ? null : sy.number), cell('nm cm-dy-exo', it.corr ? `corr ${it.names.join(', ')}` : n0, r.from), cell('vl', it.std ? codeSpans(it.std, syms) : it.variance ? ['variance ', ...codeSpans(it.variance, syms)] : '', r.from), cell('ds', it.corr ? '' : desc(n0), r.from))); }
+      for (const it of r.items) { const n0 = it.names[0], sy = syms.get(n0) || {}; box.append(h('span', { class: 'rw' }, num(it.corr ? null : sy.number), it.corr ? cell('ds', '', r.from) : dcell(symDesc(n0), { sym: n0 }), cell('nm cm-dy-exo', it.corr ? `corr ${it.names.join(', ')}` : n0, r.from), cell('vl', it.std ? codeSpans(it.std, syms) : it.variance ? ['variance ', ...codeSpans(it.variance, syms)] : '', r.from))); }
       return box;
     }
     if (r.type === 'assign') {
-      for (const it of r.items) { const sy = syms.get(it.sym) || {}; box.append(h('span', { class: 'rw' }, num(sy.number), cell('nm' + (sy.type ? ' cm-dy-' + (sy.type === 'exo_det' ? 'exo' : sy.type) : ''), it.name, r.from), cell('vl', codeSpans(it.value, syms), r.from), cell('ds', desc(it.sym), r.from))); }
+      for (const it of r.items) { const sy = syms.get(it.sym); box.append(h('span', { class: 'rw' }, num(sy?.number), sy ? dcell(sy.desc || '', { sym: it.sym }) : cell('ds', 'helper', r.from, 'A name that is not declared: a helper of steady_state_model'), cell('nm' + (sy ? ' ' + tcls(sy.type) : ''), it.name, r.from), cell('vl', codeSpans(it.value, syms), r.from))); }
       return box;
     }
     if (r.type === 'estim') {
-      const nm = r.name.replace(/^stderr\s+/, ''), sy = syms.get(nm) || {};
-      box.append(h('span', { class: 'rw' }, sev ? cell('n' + sev, '●', r.from, this.diag.title) : null, cell('nm cm-dy-' + (sy.type || 'param'), r.name, r.from, sy.desc || ''), cell('pr', r.prior || '', r.from), cell('vl', r.mean || '', r.from), cell('vl', r.std || '', r.from), cell('vl', r.start || '', r.from), cell('vl', r.bounds || '', r.from)));
+      const nm = r.name.replace(/^(stderr|corr)\s+/, ''), sy = syms.get(nm);
+      box.append(h('span', { class: 'rw' }, num(sy?.number), sy ? dcell(sy.desc || '', { sym: nm }) : cell('ds', '', r.from), cell('nm ' + tcls(sy?.type || 'param'), r.name, r.from), cell('pr', r.prior || '', r.from), cell('vl', r.mean || '', r.from), cell('vl', r.std || '', r.from), cell('vl', r.start || '', r.from), cell('vl', r.bounds || '', r.from)));
       return box;
     }
     return box;
   }
-  ignoreEvent() { return false; }
+  ignoreEvent(e) { return !!(e.target && e.target.closest && e.target.closest('.ds.ed, .dp-desc-in')); }
 }
 const FAINT_LINE = Decoration.line({ class: 'dp-faint-line' });
 function rowDecorations(state, rows, result) {

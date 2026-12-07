@@ -710,9 +710,10 @@ export function lintMod(source, { readFile, off = new Set() } = {}) {
     const m = mapBack(macro, v.decl.from, v.decl.to);
     counters[v.type] = (counters[v.type] || 0) + 1;
     const number = counters[v.type];
-    const info = { type: v.type, tex: v.tex, longName: v.longName, decl: m, number, of: totals[v.type], kindWord: KIND_WORD[v.type] || v.type, desc: v.longName || null, eqs: inModel.get(n)?.stmts.size || 0 };
+    const info = { type: v.type, tex: v.tex, longName: v.longName, decl: m, number, of: totals[v.type], kindWord: KIND_WORD[v.type] || v.type, desc: v.longName || null, eqs: inModel.get(n)?.stmts.size || 0, alone: false, lineEnd: null };
     if (m) {
       const ln = lineOfPos(m.from), alone = (declLines.get(ln.from) || []).length === 1;
+      info.lineEnd = ln.to; info.alone = alone;
       if (alone) {
         const c = commentIn(ln, m.to - ln.from);
         if (c) { info.comment = c; if (!info.desc) info.desc = c.desc; if (c.num != null && c.num !== number) mismatched.push({ n, c, number }); }
@@ -736,10 +737,13 @@ export function lintMod(source, { readFile, off = new Set() } = {}) {
       const m = mapBack(macro, e.from, e.to); if (!m) continue;
       const g = byFrom.get(m.from); if (g) { g.last = k; continue; }   // the same line, repeated by an @#for loop
       const first = lineOfPos(m.from), last = lineOfPos(Math.max(m.from, m.to - 1));
-      let desc = e.name || null, descFrom = 'tag';
-      if (!desc) { const tail = commentIn(last); if (tail && tail.desc) { desc = tail.desc; descFrom = 'comment'; } }
-      if (!desc && first.from > 0) { const above = lineOfPos(first.from - 1); const c = /^\s*(\/\/|%)/.test(above.text) ? commentIn(above) : null; if (c && c.desc) { desc = c.desc.replace(/^[-=*#\s]+|[-=*#\s]+$/g, ''); descFrom = 'above'; } }
-      const item = { n: k, last: k, from: m.from, to: m.to, lineEnd: last.to, desc, descFrom };
+      let desc = e.name || null, descFrom = 'tag', descRange = null;
+      if (desc && e.tagTok) { const tr = mapBack(macro, e.tagTok.from, e.tagTok.to); if (tr) descRange = { from: tr.from + 1, to: tr.to - 1 }; }
+      if (!desc) { const tail = commentIn(last); if (tail && tail.desc) { desc = tail.desc; descFrom = 'comment'; descRange = { from: tail.descFrom, to: tail.descTo }; } }
+      if (!desc && first.from > 0) { const above = lineOfPos(first.from - 1); const c = /^\s*(\/\/|%)/.test(above.text) ? commentIn(above) : null; if (c && c.desc) { desc = c.desc.replace(/^[-=*#\s]+|[-=*#\s]+$/g, ''); descFrom = 'above'; descRange = { from: c.descFrom, to: c.descTo }; } }
+      // where a new description would go: a comment at the end of the equation's last line
+      const tailNow = commentIn(last);
+      const item = { n: k, last: k, from: m.from, to: m.to, lineEnd: last.to, desc, descFrom, descRange, addAt: tailNow ? null : last.to };
       byFrom.set(m.from, item); eqInfo.push(item);
     }
   }
@@ -823,7 +827,7 @@ export function lintMod(source, { readFile, off = new Set() } = {}) {
       const ln = lineOfPos(pos), next = ln.to + 1;
       const here = byLine.get(ln.from) || [];
       const com = commentIn(ln), code = com ? source.slice(ln.from, com.from) : ln.text;
-      const base = { from: ln.from, to: ln.to, comment: com ? { from: com.from, to: com.to, desc: com.desc } : null };
+      const base = { from: ln.from, to: ln.to, comment: com ? { from: com.from, to: com.to, desc: com.desc, descFrom: com.descFrom, descTo: com.descTo, num: com.num, numFrom: com.numFrom } : null };
       const push = (r) => rows.push({ ...base, ...r, stmtFrom: Math.min(...here.map(x => x.from), ln.from), stmtTo: Math.max(...here.map(x => x.to), ln.to) });
       const whole = here.every(x => x.from >= ln.from && x.to <= ln.to);
       const sec = inSec(ln.from);
@@ -871,7 +875,7 @@ export function lintMod(source, { readFile, off = new Set() } = {}) {
         const e = eqByFrom.get(one.from);
         // a comment line just above that names this equation: its name shows in the row, so the line itself stays quiet
         if (firstLine && e?.descFrom === 'above') { const prev = rows[rows.length - 1]; if (prev && prev.type === 'note' && prev.to + 1 === ln.from) prev.type = 'faint'; }
-        push({ type: 'eq', n: e?.n ?? null, last: e?.last ?? null, name: e?.desc || null, first: firstLine, codeFrom: lineCodeFrom, codeTo: lineCodeTo });
+        push({ type: 'eq', n: e?.n ?? null, last: e?.last ?? null, name: e?.desc || null, eqFrom: e?.from ?? null, first: firstLine, codeFrom: lineCodeFrom, codeTo: lineCodeTo });
         pos = next; continue;
       }
       if (whole && kind === 'shocks' && here.every(x => x.s.block === blk)) {

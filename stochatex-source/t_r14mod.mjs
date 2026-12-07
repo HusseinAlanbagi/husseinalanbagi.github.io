@@ -129,11 +129,11 @@ await p.evaluate(() => window.__dynpad.toggleCards('columns'));
 await p.evaluate((t) => window.__dynpad.open('cols.mod', t), DESC + 'initval;\n  C = 1; Y = 1;\n  K = 10;\nend;\n'); await sleep(1300);
 await p.evaluate(() => { const v = window.__dynpad.view; v.dispatch({ selection: { anchor: v.state.doc.length } }); }); await sleep(300);
 const rowsText = await p.$$eval('.dp-row .rw', e => e.map(x => [...x.children].map(c => c.textContent.trim()).join('|')));
-ok(rowsText.includes('1|C|consumption|2') && rowsText.includes('3|K|capital stock|2'), 'declarations as # | name | description | equations: ' + rowsText.slice(0, 3).join(' ; '));
-ok(rowsText.includes('1|ALPHA|0.3|'), 'parameter values as # | parameter | value');
-ok(rowsText.some(x => x.startsWith('1|Euler equation|C = BETTA*C(+1)')), 'equations as # | name | equation: ' + rowsText.filter(x => /BETTA\*/.test(x)).join(' ; '));
-ok(rowsText.includes('1|C|1|consumption') && rowsText.includes('3|K|10|capital stock'), 'initval as # | variable | value | description');
-ok((await p.$$eval('.dp-row .hd', e => e.map(x => x.textContent))).some(t => /#Variables · 3DescriptionEquations/.test(t)), 'column headings: # · Variables · Description · Equations');
+ok(rowsText.includes('1|consumption|C|2') && rowsText.includes('3|capital stock|K|2'), 'declarations as # | description | name | equations: ' + rowsText.slice(0, 3).join(' ; '));
+ok(rowsText.includes('1||ALPHA|0.3'), 'parameter values as # | description | parameter | value: ' + rowsText.filter(x => /ALPHA\|0\.3/.test(x)).join());
+ok(rowsText.some(x => x.startsWith('1|Euler equation|C = BETTA*C(+1)')), 'equations as # | description | equation: ' + rowsText.filter(x => /BETTA\*/.test(x)).join(' ; '));
+ok(rowsText.includes('1|consumption|C|1') && rowsText.includes('3|capital stock|K|10'), 'initval as # | description | variable | value');
+ok((await p.$$eval('.dp-row .hd', e => e.map(x => x.textContent))).some(t => /#DescriptionVariables · 3Equations/.test(t)), 'column headings, the description right after # in every table');
 ok(await p.$eval('.dp-row .n.bad', e => e.textContent) === '3', 'the # of K is amber (its comment says 4)');
 await p.screenshot({ path: '/tmp/r14_cols.png' });
 await p.evaluate(() => { const v = window.__dynpad.view; const i = v.state.doc.toString().indexOf('Y = ALPHA'); v.dispatch({ selection: { anchor: i } }); }); await sleep(300);
@@ -142,8 +142,27 @@ await p.evaluate(() => { const v = window.__dynpad.view; const i = v.state.doc.t
 ok(await p.evaluate(() => [...document.querySelectorAll('.cm-line')].some(l => l.textContent.trim() === 'BETTA = 0.99')), 'a line with a missing ; stays as text, with its underline');
 await p.evaluate(() => { const v = window.__dynpad.view; const t = v.state.doc.toString(); const i = t.indexOf('BETTA = 0.99'); v.dispatch({ changes: { from: i + 12, insert: ';' } }); }); await sleep(1200);
 const before = await p.evaluate(() => window.__dynpad.view.state.doc.toString());
-await p.evaluate(() => [...document.querySelectorAll('.dp-row .rw')].find(x => /consumption/.test(x.textContent)).querySelector('.ds').dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))); await sleep(300);
+await p.evaluate(() => [...document.querySelectorAll('.dp-row .rw')].find(x => /consumption/.test(x.textContent)).querySelector('.nm').dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))); await sleep(300);
 ok(await p.evaluate((b) => window.__dynpad.view.state.doc.toString() === b && /consumption/.test(window.__dynpad.view.state.doc.lineAt(window.__dynpad.view.state.selection.main.head).text), before), 'a click on a row puts the cursor on its line (and changes nothing)');
+
+// 3f. a description is edited where it is shown, and written where it lives in the file
+const editDesc = async (rowRe, value) => {
+  await p.evaluate((re) => { const rw = [...document.querySelectorAll('.dp-row .rw')].find(x => new RegExp(re).test([...x.children].map(c => c.textContent).join('|'))); rw.querySelector('.ds.ed').dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); }, rowRe);
+  await sleep(200); ok(await p.$('.dp-desc-in'), 'clicking a description opens a box to edit it (' + rowRe + ')');
+  await p.evaluate(() => { const i = document.querySelector('.dp-desc-in'); i.select(); }); await p.keyboard.type(value); await p.keyboard.press('Enter'); await sleep(1300);
+};
+const docNow = () => p.evaluate(() => window.__dynpad.view.state.doc.toString());
+await editDesc('^1\\|consumption\\|C\\|1$', 'household consumption');
+ok(/C\s+\/\/ household consumption\t+1/.test(await docNow()), 'edited from the initval block: the comment on C’s declaration changed, its number kept');
+await editDesc('^2\\|\\|BETTA\\|', 'discount factor');
+ok(/parameters ALPHA BETTA \(long_name='discount factor'\);/.test(await docNow()), 'a parameter on a line with others gets long_name');
+ok((await p.$$eval('.dp-row .rw', e => e.map(x => [...x.children].map(c => c.textContent.trim()).join('|')))).includes('2|discount factor|BETTA|0.99'), 'and the new description shows in the parameter values too');
+await editDesc('^3\\|Capital\\|', 'capital accumulation');
+ok(/\[name='capital accumulation'\]/.test(await docNow()), 'an equation’s name is edited in its tag');
+await p.keyboard.down('Control'); await p.keyboard.press('z'); await p.keyboard.up('Control'); await sleep(500);
+ok(/\[name='Capital'\]/.test(await docNow()), 'Ctrl+Z undoes it');
+await p.screenshot({ path: '/tmp/r14_unified.png' });
+
 await p.evaluate(() => window.__dynpad.toggleCards('plain')); await sleep(300);
 ok((await p.$$('.dp-row')).length === 0 && (await p.$$('.cm-content .dp-card-head')).length === 0, 'Plain text: no rows, no cards');
 await p.evaluate(() => window.__dynpad.toggleCards('columns')); await sleep(300);
