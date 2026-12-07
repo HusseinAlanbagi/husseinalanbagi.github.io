@@ -937,19 +937,22 @@ export function lintMod(source, { readFile, off = new Set() } = {}) {
 // ---- the title section ----------------------------------------------------------------------------------------
 // A comment block at the top of the file between two ruled lines (// ===== or // -----, five or more): its first line
 // is the title, lines such as "Author: …" or "University: …" are fields, and the other lines describe the model.
-const RULE = /^\s*(?:\/\/+|%+)\s*[=\-*#~_]{5,}\s*$/;
+// a ruled line: // ====, // ----, %%%%%%%%, //////// … (at least five rule characters)
+const RULE = /^\s*(?:\/\/|%)[\s=\-*#~_/%]*$/;
+const isRule = (t) => RULE.test(t) && (t.replace(/\s/g, '').match(/[=\-*#~_/%]/g) || []).length >= 7;
 const FIELD_KEYS = /^(authors?|names?|by|university|universities|institution|affiliation|department|faculty|school|supervisors?|e-?mail|contact|date|created|updated|last updated|version|dynare|matlab|octave|notes?|references?|paper|source|licen[cs]e|project|title|model|description|status|data|calibration|estimation)$/i;
 export function parseHeader(source) {
   const lines = []; let p = 0;
   while (p <= source.length) { const e = source.indexOf('\n', p); const end = e < 0 ? source.length : e; lines.push({ from: p, to: end, text: source.slice(p, end) }); if (e < 0) break; p = e + 1; }
   let i = 0; while (i < lines.length && !lines[i].text.trim()) i++;
-  if (i >= lines.length || !RULE.test(lines[i].text)) return null;
+  if (i >= lines.length || !isRule(lines[i].text)) return null;
   const start = i, body = [];
   let end = -1;
   for (let j = i + 1; j < lines.length && j < i + 60; j++) {
     const t = lines[j].text;
-    if (RULE.test(t)) { end = j; break; }
-    if (!/^\s*(\/\/|%)/.test(t)) return null;            // the block must be comments only
+    if (isRule(t)) { end = j; break; }
+    if (!t.trim()) continue;                                // blank lines inside are fine
+    if (!/^\s*(\/\/|%)/.test(t)) return null;            // otherwise the block must be comments only
     // a closing rule written at the end of the last line: "// notes ====="
     const tail = /^(.*?)\s*[=]{5,}\s*$/.exec(t);
     if (tail && /\S/.test(tail[1].replace(/^\s*(\/\/+|%+)/, ''))) { body.push({ ...lines[j], text: tail[1], ruleAfter: true }); end = j; break; }

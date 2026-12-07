@@ -167,7 +167,7 @@ await p.screenshot({ path: '/tmp/r14_unified.png' });
 // 3g. the title section
 const HEADED = "// =========================================================================\n// Standard New Keynesian\n// Wholesale (intermediate-good) producers: perfectly competitive\n// Author: A. Researcher\n// University: Some University\n// =========================================================================\nvar y; varexo e;\nmodel;\ny = e;\nend;\n";
 await p.evaluate((t) => window.__dynpad.open('headed.mod', t), HEADED); await sleep(1200);
-await p.evaluate(() => { const v = window.__dynpad.view; v.dispatch({ selection: { anchor: v.state.doc.length } }); }); await sleep(300);
+ok(await p.$('.dp-title-card'), 'the title card shows as soon as the file opens (the cursor starts after it)');
 const tcard = await p.$eval('.dp-title-card', e => ({ t: e.querySelector('.tt').textContent, d: [...e.querySelectorAll('.dl')].map(x => x.textContent), f: [...e.querySelectorAll('.fl > *')].map(x => x.textContent) }));
 ok(tcard.t === 'Standard New Keynesian' && tcard.d[0].startsWith('Wholesale') && tcard.f.join('|') === 'Author|A. Researcher|University|Some University', 'the title section shows as a title card: ' + JSON.stringify(tcard));
 await p.screenshot({ path: '/tmp/r14_title.png' });

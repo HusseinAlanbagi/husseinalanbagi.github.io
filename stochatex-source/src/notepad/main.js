@@ -13,7 +13,7 @@ import { highlightSelectionMatches } from '@codemirror/search';
 import { tags as t } from '@lezer/highlight';
 import { findBar } from '../findbar.js';
 import { h, icon, modal, toast, menu, promptBox, confirmBox, download } from '../ui.js';
-import { lintMod, contextAt, tokenize, commentsToLongNames, headerTemplate } from '../../../stochatex/dynare/lib/mod-lint.js';
+import { lintMod, contextAt, tokenize, commentsToLongNames, headerTemplate, parseHeader } from '../../../stochatex/dynare/lib/mod-lint.js';
 import { BLOCKS, DECLS, COMMANDS, FUNCTIONS, SHOCK_WORDS, PRIORS } from '../../../stochatex/dynare/lib/dynare-words.js';
 import { parseMod, makePrinter } from '../../../stochatex/modules/lib/dynare.js';
 
@@ -608,7 +608,8 @@ $('folderChip').onclick = () => {
 };
 
 // tabs: { key, kind: folder | file | project | new, name, path, handle, pid, project, state, saved, mtime, result }
-const newState = (doc, sel) => EditorState.create({ doc, selection: sel, extensions: extensions() });
+// a file opens with the cursor just after its title section, so the title card shows at once
+const newState = (doc, sel) => { if (!sel) { const hd = parseHeader(doc); if (hd) { const at = Math.min(doc.length, hd.to + 1); sel = { anchor: at }; } } return EditorState.create({ doc, selection: sel, extensions: extensions() }); };
 function addTab(tab, text) {
   tab.state = newState(text); tab.saved = tab.saved ?? text;
   tabs.push(tab); switchTo(tab); persistTabs();
