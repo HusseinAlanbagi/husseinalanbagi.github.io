@@ -102,7 +102,7 @@ body.dp { margin: 0; display: flex; flex-direction: column; background: var(--pa
 /* columns: lines shown as rows */
 .dp-row { display: inline-flex; flex-direction: column; width: calc(100% - 8px); max-width: 1000px; vertical-align: top; font-family: var(--ui); font-size: 13px; line-height: 1.6; cursor: text; }
 .dp-row .rw, .dp-row .hd { display: grid; column-gap: 14px; align-items: baseline; }
-.dp-row .hd { font-size: 11px; color: var(--faint); text-transform: none; border-bottom: 1px solid var(--line); margin-bottom: 1px; }
+.dp-row .hd { font-size: 11px; color: var(--faint); text-transform: none; border-bottom: 1px solid var(--line); padding-bottom: 1px; }
 .dp-row { --c-n: 34px; --c-d: 230px; --c-nm: 150px; }
 .dp-row.t-decl .rw, .dp-row.t-decl .hd { grid-template-columns: var(--c-n) var(--c-d) var(--c-nm) 90px; }
 .dp-row.t-calib .rw, .dp-row.t-calib .hd, .dp-row.t-shock .rw, .dp-row.t-shock .hd, .dp-row.t-assign .rw, .dp-row.t-assign .hd { grid-template-columns: var(--c-n) var(--c-d) var(--c-nm) minmax(0, 1fr); }
@@ -127,7 +127,8 @@ body.dp { margin: 0; display: flex; flex-direction: column; background: var(--pa
 .dp-row .ds.editing { overflow: visible; background: none; }
 .dp-desc-in { width: 100%; height: 22px; font: 13px var(--ui); padding: 0 6px; border: 1px solid var(--accent); border-radius: 4px; background: var(--paper); color: var(--ink); outline: none; }
 /* the title section */
-.dp-title-card { margin: 10px 14px 6px 0; padding: 14px 18px 12px; border: 1px solid var(--line); border-top: 3px solid var(--accent); border-radius: 8px; background: var(--card-bg); font-family: var(--ui); max-width: 1000px; }
+.dp-title-wrap { padding: 10px 14px 6px 0; }
+.dp-title-card { margin: 0; padding: 14px 18px 12px; border: 1px solid var(--line); border-top: 3px solid var(--accent); border-radius: 8px; background: var(--card-bg); font-family: var(--ui); max-width: 1000px; }
 .dp-title-card .top { display: flex; align-items: flex-start; gap: 12px; } .dp-title-card .tw { flex: 1; min-width: 0; }
 .dp-title-card .tt { font-size: 19px; font-weight: 600; color: var(--ink); line-height: 1.35; }
 .dp-title-card .by { font-size: 13px; color: var(--muted); margin-top: 2px; } .dp-title-card .by .dot { margin: 0 6px; color: var(--faint); }

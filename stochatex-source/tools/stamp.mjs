@@ -33,6 +33,7 @@ fs.writeFileSync(path.join(dir, 'equation/index.html'), stampAttr(eq, 'src', 'br
 // Dynare notepad page
 let dn = fs.readFileSync(path.join(dir, 'dynare/index.html'), 'utf8');
 dn = stampAttr(stampAttr(stampAttr(dn, 'href', '../app.css', files['app.css']), 'href', 'notepad.css', files['dynare/notepad.css']), 'src', 'notepad.js', files['dynare/notepad.js']);
+dn = dn.replace(/<meta name="stx-version"[^>]*>\n?/, '').replace('</head>', `<meta name="stx-version" content="${appV}">\n</head>`);
 fs.writeFileSync(path.join(dir, 'dynare/index.html'), dn);
 fs.writeFileSync(path.join(dir, 'version.json'), JSON.stringify({ v: appV, files }, null, 1) + '\n');
 console.log('stamped', dir, 'version', appV, '-', all.length, 'module files');

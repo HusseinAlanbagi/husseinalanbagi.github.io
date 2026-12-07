@@ -314,7 +314,7 @@ class RowWidget extends WidgetType {
       const up = () => { removeEventListener('mousemove', move, true); removeEventListener('mouseup', up, true); };
       addEventListener('mousemove', move, true); addEventListener('mouseup', up, true);
     };
-    const cell = (cls, content, pos, title) => h('span', { class: 'c ' + cls, title: title || '', onMousedown: go(pos ?? r.from) }, content);
+    const cell = (cls, content, pos, title) => h('span', { class: 'c ' + cls, title: title || '', 'data-pos': String(pos ?? r.from) }, content);
     // the description: same place in every table (right after #), and editable
     const dcell = (text, target) => {
       const el = h('span', { class: 'c ds ed' + (text ? '' : ' none'), title: 'Click to edit the description', 'data-empty': text ? null : 'add a description' }, text || '');
@@ -323,7 +323,14 @@ class RowWidget extends WidgetType {
     };
     const num = (n, bad, title) => cell('n' + (bad ? ' bad' : ''), n == null ? '' : String(n), r.from, title);
     const box = h('span', { class: 'dp-row t-' + (tbl || 'x') + (r.type === 'note' ? ' note' : '') });
-    const headRow = (...cols) => box.append(h('span', { class: 'hd', onMousedown: go(r.from) }, ...cols.map(c => h('span', { class: 'c' }, c))));
+    // every press on the row is handled here, the gaps between the columns too: the place is the cell's, else the
+    // row's first cell's, else the line's start (left to the editor, a press in a gap went to the next line)
+    box.addEventListener('mousedown', (e) => {
+      if (e.target.closest('.ds.ed, .dp-desc-in')) return;
+      const c = e.target.closest('[data-pos]') || e.target.closest('.rw')?.querySelector('[data-pos]');
+      go(c ? +c.dataset.pos : r.from)(e);
+    });
+    const headRow = (...cols) => box.append(h('span', { class: 'hd' }, ...cols.map(c => h('span', { class: 'c' }, c))));
     const tcls = (t) => 'cm-dy-' + (t === 'exo_det' ? 'exo' : t === 'trend' ? 'endo' : t);
     const symDesc = (n) => syms.get(n)?.desc || '';
     if (r.type === 'decl') {
@@ -377,7 +384,7 @@ class RowWidget extends WidgetType {
     }
     return box;
   }
-  ignoreEvent(e) { return !!(e.target && e.target.closest && e.target.closest('.ds.ed, .dp-desc-in')); }
+  ignoreEvent(e) { return e.type === 'mousedown' || !!(e.target && e.target.closest && e.target.closest('.ds.ed, .dp-desc-in')); }
 }
 // the title section at the top of the file, shown as a title card: title and status, a byline (author · university ·
 // date · Dynare), the description (two lines, then "Show all"), other fields, live facts about the model, the command
@@ -439,11 +446,12 @@ class TitleCard extends WidgetType {
     // other fields, "Add a field", saved
     const extra = others.length ? h('div', { class: 'fl' }, ...others.flatMap(f => [h('span', { class: 'k' }, f.key), ed('span', 'v', f.value, f.from, 'add', f.key)])) : null;
     const add = h('button', { class: 'add', onMousedown: stop((e) => addField(view, hd, e.currentTarget)) }, '+ Add a field');
-    return h('div', { class: 'dp-title-card' },
+    // the space around the card is padding on a wrapper, not margin: the editor measures a widget without its margins
+    return h('div', { class: 'dp-title-wrap' }, h('div', { class: 'dp-title-card' },
       h('div', { class: 'top' }, h('div', { class: 'tw' }, ed('div', 'tt', hd.title, hd.titleFrom, 'Title of the model'), byline), chip),
       desc, extra, facts, run,
       h('div', { class: 'foot' }, add, h('span', { class: 'sv' }, info.saved), h('span', { class: 'sp' }),
-        h('button', { class: 'raw', title: 'Edit the comment lines themselves', onMousedown: stop(() => { view.dispatch({ selection: { anchor: hd.titleFrom ?? hd.from } }); view.focus(); }) }, 'Edit as text')));
+        h('button', { class: 'raw', title: 'Edit the comment lines themselves', onMousedown: stop(() => { view.dispatch({ selection: { anchor: hd.titleFrom ?? hd.from } }); view.focus(); }) }, 'Edit as text'))));
   }
   ignoreEvent() { return true; }
 }
@@ -1066,6 +1074,12 @@ $('moreBtn').onclick = () => menu($('moreBtn'), [
 ]);
 
 // ---- start: the folder, the tabs and the unsaved text from last time; a file asked for in the address -------------------
+// a newer notepad on the site: say so, with Reload (unsaved text is kept in the browser, so reloading is safe)
+async function checkVersion() {
+  const mine = document.querySelector('meta[name="stx-version"]')?.content; if (!mine || $('updBar')) return;
+  try { const v = (await (await fetch('../version.json', { cache: 'no-store' })).json()).v; if (v && v !== mine) document.body.insertBefore(h('div', { id: 'updBar', class: 'dp-bar' }, 'A newer version of the notepad is ready.', h('button', { class: 'primary', onClick: () => location.reload() }, 'Reload'), h('span', { class: 'muted' }, 'Unsaved text is kept.')), document.querySelector('.dp-main')); } catch {}
+}
+addEventListener('focus', checkVersion); setInterval(checkVersion, 10 * 60 * 1000);
 (async function start() {
   drawFolder(); drawWelcome(); drawViewSwitch();
   const dir = await kv.get('folder');

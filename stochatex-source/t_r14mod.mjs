@@ -151,9 +151,25 @@ const before = await p.evaluate(() => window.__dynpad.view.state.doc.toString())
 await p.evaluate(() => [...document.querySelectorAll('.dp-row .rw')].find(x => /consumption/.test(x.textContent)).querySelector('.nm').dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))); await sleep(300);
 ok(await p.evaluate((b) => window.__dynpad.view.state.doc.toString() === b && /consumption/.test(window.__dynpad.view.state.doc.lineAt(window.__dynpad.view.state.selection.main.head).text), before), 'a click on a row puts the cursor on its line (and changes nothing)');
 
+// the editor's map of where lines are must match the screen, or a press lands on the line below (title card, headers)
+await p.evaluate((t) => window.__dynpad.open('map.mod', t), "// ==========\n// A model\n// Author: A\n// ==========\n" + DESC); await sleep(1300);
+for (const where of [0, 99999]) {
+  const off = await p.evaluate((w) => new Promise(res => { const v = window.__dynpad.view; v.scrollDOM.scrollTop = w; requestAnimationFrame(() => requestAnimationFrame(() => {
+    const bad = []; for (const el of document.querySelectorAll('.cm-content > .cm-line')) { const t = el.textContent.trim(); if (!t || el.querySelector('.dp-row')) continue; const r = el.getBoundingClientRect(); if (r.bottom < 50 || r.top > 850) continue;
+      for (const fy of [0.15, 0.5, 0.85]) { const pos = v.posAtCoords({ x: r.left + 30, y: r.top + r.height * fy }); if (pos == null || v.state.doc.lineAt(pos).text.trim() !== t) bad.push(t.slice(0, 20) + '@' + fy); } }
+    res(bad); })); }), where);
+  ok(off.length === 0, `every text line on screen is found where it is drawn (scrolled ${where ? 'to the end' : 'to the top'}): ` + JSON.stringify(off.slice(0, 5)));
+}
+await p.evaluate(() => window.__dynpad.view.scrollDOM.scrollTop = 0);
+const pr = await p.evaluate(() => { const el = [...document.querySelectorAll('.dp-row .rw')].find(e => /output/.test(e.textContent)); const n = el.querySelector('.n').getBoundingClientRect(), d = el.querySelector('.ds').getBoundingClientRect(); return { x: (n.right + d.left) / 2, y: n.top + n.height / 2 }; });
+await p.mouse.click(pr.x, pr.y); await sleep(300);
+ok(/^Y\s+\/\//.test(await p.evaluate(() => { const v = window.__dynpad.view; return v.state.doc.lineAt(v.state.selection.main.head).text; })), 'a press in the gap between two columns of a row goes to that row’s line');
+await p.evaluate(() => { const v = window.__dynpad.view; v.dispatch({ selection: { anchor: v.state.doc.length } }); }); await sleep(300);
+await p.evaluate((t) => { const tb = window.__dynpad.tabs().find(x => x.name === 'cols.mod'); }, null);
 // selecting with the mouse in the column view: the layout stays still while the button is held
+await p.evaluate(() => { const tb = window.__dynpad.tabs().find(x => x.name === 'cols.mod'); document.querySelectorAll('.dp-tab')[window.__dynpad.tabs().indexOf(tb)].click(); }); await sleep(800);
 await p.evaluate(() => { const v = window.__dynpad.view; v.dispatch({ selection: { anchor: v.state.doc.length } }); v.scrollDOM.scrollTop = 0; }); await sleep(400);
-const rowAt = (txt) => p.evaluate((t) => { const el = [...document.querySelectorAll('.dp-row .rw')].find(e => e.textContent.includes(t)); const r = el.getBoundingClientRect(); return { x: r.left + 60, y: r.top + r.height / 2 }; }, txt);
+const rowAt = (txt) => p.evaluate((t) => { const el = [...document.querySelectorAll('.dp-row .rw')].find(e => e.textContent.includes(t)); const r = el.querySelector('.nm').getBoundingClientRect(); return { x: r.left + 6, y: r.top + r.height / 2 }; }, txt);
 const r1 = await rowAt('consumption'), r2 = await rowAt('output');
 await p.mouse.move(r1.x, r1.y); await p.mouse.down(); await sleep(150);
 ok(await p.evaluate(() => [...document.querySelectorAll('.dp-row .rw')].some(e => /consumption/.test(e.textContent))), 'while the button is held the rows do not change');
