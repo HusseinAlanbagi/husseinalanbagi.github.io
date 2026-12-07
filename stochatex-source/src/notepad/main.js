@@ -416,7 +416,8 @@ const nameHover = hoverTooltip((v, pos) => {
 let tabs = [], cur = null;                 // cur: the active tab
 let lastResult = null;
 // the view: columns (blocks with neat rows), cards (blocks, the text as it is) or plain text
-const viewMode = () => { const v = prefs.get('view', null); if (v) return v; return prefs.get('cards', true) ? 'columns' : 'plain'; };
+// two views: columns (blocks with neat rows) or plain text; the old "blocks, text as it is" view is now columns
+const viewMode = () => { const v = prefs.get('view', null); if (v === 'plain') return 'plain'; if (v) return 'columns'; return prefs.get('cards', true) ? 'columns' : 'plain'; };
 const offAll = () => new Set(prefs.get('off', []));
 const offFile = (tab) => new Set(prefs.get('off:' + tab.key, []));
 function runChecks(view) {
@@ -892,17 +893,17 @@ function copyLatex() {
   copyLatex.last = tex;
   navigator.clipboard?.writeText(tex).then(() => toast(`Copied ${out.length} equation${out.length === 1 ? '' : 's'} as LaTeX.`), () => modal({ title: 'LaTeX', body: h('textarea', { style: { width: '100%', height: '30vh', font: '12px var(--mono)' } }, tex), buttons: [{ label: 'Close' }] }));
 }
-const VIEWS = [['columns', 'Columns', 'Blocks with neat rows (# · description · name · value)'], ['cards', 'Blocks', 'Blocks, with the text as it is'], ['plain', 'Plain text', 'The whole file as plain text']];
+const VIEWS = [['columns', 'Columns', 'Blocks with neat rows (# · description · name · value)'], ['plain', 'Plain text', 'The whole file as plain text']];
 function drawViewSwitch() {
   const now = viewMode();
   $('viewSw').replaceChildren(...VIEWS.map(([k, label, title]) => h('button', { class: now === k ? 'primary' : '', 'aria-pressed': String(now === k), title: `${title} (${MOD}+Shift+B switches)`, onClick: () => toggleCards(k) }, label)));
 }
 function toggleCards(to) {
-  const order = ['columns', 'cards', 'plain'], now = viewMode(), next = typeof to === 'string' ? to : order[(order.indexOf(now) + 1) % 3];
+  const order = ['columns', 'plain'], now = viewMode(), next = typeof to === 'string' ? to : order[(order.indexOf(now) + 1) % 2];
   prefs.set('view', next); if (next === 'plain') view.dispatch({ effects: unfoldAll(view.state) });
   if (cur?.result) view.dispatch({ effects: [setSyms.of(symbolDecorations(view.state.doc.toString(), cur.result)), setRows.of({ rows: cur.result.rows, result: cur.result })] });
   drawCardsNow(); drawViewSwitch(); view.requestMeasure();
-  if (typeof to !== 'string') toast({ columns: 'Columns', cards: 'Blocks, text as it is', plain: 'Plain text' }[next]);
+  if (typeof to !== 'string') toast({ columns: 'Columns', plain: 'Plain text' }[next]);
 }
 const unfoldAll = (state) => { const out = []; foldedRanges(state).between(0, state.doc.length, (a, b) => { out.push(unfoldEffect.of({ from: a, to: b })); }); return out; };
 async function makeLabels() {
@@ -953,7 +954,6 @@ $('moreBtn').onclick = () => menu($('moreBtn'), [
   { label: 'Make these Dynare labels…', title: 'C // consumption becomes C (long_name=\'consumption\'): Dynare then shows the description in its output', onClick: makeLabels, disabled: !cur },
   '-', { heading: `View (${MOD}+⇧+B switches)` },
   { label: (viewMode() === 'columns' ? '✓ ' : '') + 'Columns', title: 'Blocks with neat rows: # · name · description …; the line you edit shows its text', onClick: () => toggleCards('columns') },
-  { label: (viewMode() === 'cards' ? '✓ ' : '') + 'Blocks, text as it is', onClick: () => toggleCards('cards') },
   { label: (viewMode() === 'plain' ? '✓ ' : '') + 'Plain text', onClick: () => toggleCards('plain') },
   { label: (prefs.get('labels', true) ? '✓ ' : '') + 'Numbers and descriptions', title: 'variable 1, eq. 3 …, and comments read as descriptions', onClick: () => { prefs.set('labels', !prefs.get('labels', true)); if (cur?.result) view.dispatch({ effects: setSyms.of(symbolDecorations(view.state.doc.toString(), cur.result)) }); } },
   { label: (prefs.get('wrap', false) ? '✓ ' : '') + 'Wrap long lines', onClick: () => { const w = !prefs.get('wrap', false); prefs.set('wrap', w); view.dispatch({ effects: wrapC.reconfigure(w ? EditorView.lineWrapping : []) }); } },

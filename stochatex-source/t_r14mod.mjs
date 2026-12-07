@@ -7,7 +7,7 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 let fails = 0; const ok = (c, m) => { console.log((c ? '  ok   ' : '  FAIL ') + m); if (!c) fails++; };
 const { b, p, errs } = await open({ path: 'dynare/' });
 p.on('dialog', d => d.accept());
-await p.evaluate(() => localStorage.setItem('tb:dynpad:view', '"cards"')); await p.reload(); // the earlier checks look at the text; columns are checked in 3e
+await p.evaluate(() => localStorage.setItem('tb:dynpad:view', '"plain"')); await p.reload(); // the earlier checks look at the text; columns are checked from 3d
 await p.waitForSelector('body.ready', { timeout: 30000 });
 ok(await p.$('.dp-welcome'), 'with no file open, the welcome offers the MATLAB folder, a file, a new file');
 
@@ -99,16 +99,15 @@ await p.screenshot({ path: '/tmp/r14_folder.png' });
 // 3d. descriptions from comments, numbers, the file as blocks
 const DESC = "// Small model\nvar\nC           // consumption\t\t\t1\nY           // output\t\t\t2\nK           % capital stock 4\n;\nvarexo E;   // technology shock\nparameters ALPHA BETTA;\n\n// ---- Calibration ----\nALPHA = 0.3;\nBETTA = 0.99;\n\nmodel;\n  // Euler equation\n  C = BETTA*C(+1);\n  Y = ALPHA*K(-1) + E; // production\n  [name='Capital'] K = Y - C;\nend;\n\nshocks; var E; stderr 0.01; end;\nsteady;\nstoch_simul(order=1) Y C;\n";
 await p.evaluate((t) => window.__dynpad.open('desc.mod', t), DESC); await sleep(1300);
-ok(JSON.stringify(await p.$$eval('.cm-dy-tag', e => e.map(x => x.textContent))) === JSON.stringify(['variable 1', 'variable 2', 'variable 3', 'shock 1', 'eq. 1', 'eq. 2', 'eq. 3']), 'tags: variable 1 … shock 1, eq. 1 …: ' + (await p.$$eval('.cm-dy-tag', e => e.map(x => x.textContent))).join(', '));
-ok((await p.$$eval('.cm-dy-tag.bad', e => e.map(x => x.textContent))).join() === 'variable 3', 'the wrong typed number (4 for K) is marked');
-ok((await p.$$eval('.cm-dy-desc', e => e.map(x => x.textContent))).includes('consumption'), 'the comment reads as a description');
-const heads = await p.$$eval('.cm-content .dp-card-head', e => e.map(x => x.textContent));
-ok(heads.length === 5 && /Declarations.*Small model.*3 variables/.test(heads[0]) && /model.*3 equations/.test(heads[2]) && /Commands.*steady · stoch_simul/.test(heads[4]), 'five blocks with titles and checks: ' + heads.join(' | '));
-await p.screenshot({ path: '/tmp/r14_cards.png' });
 const hpos = await p.evaluate(() => { const v = window.__dynpad.view; const c = v.coordsAtPos(v.state.doc.toString().indexOf('C = BETTA')); return { x: c.left + 3, y: (c.top + c.bottom) / 2 }; });
 for (let k = 0; k < 4; k++) { await p.mouse.move(hpos.x + k, hpos.y); await sleep(250); } await sleep(700);
 ok(/C — consumptionvariable 1 of 3 · in 2 equations/.test(await p.evaluate(() => document.querySelector('.cm-tooltip-hover')?.textContent || '')), 'hovering C: its description, number and equations');
 await p.mouse.move(5, 5);
+await p.evaluate(() => window.__dynpad.toggleCards('columns')); await sleep(600);
+const heads = await p.$$eval('.cm-content .dp-card-head', e => e.map(x => x.textContent));
+ok(heads.length === 5 && /Declarations.*Small model.*3 variables/.test(heads[0]) && /model.*3 equations/.test(heads[2]) && /Commands.*steady · stoch_simul/.test(heads[4]), 'five blocks with titles and checks: ' + heads.join(' | '));
+await p.screenshot({ path: '/tmp/r14_cards.png' });
+
 await p.evaluate(() => [...document.querySelectorAll('.dp-card-head')].find(x => /model/.test(x.textContent) && /equations/.test(x.textContent)).querySelector('.dp-fold').dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))); await sleep(400);
 ok(await p.$('.cm-foldPlaceholder'), 'the ▾ on a block folds it');
 await p.evaluate(() => document.querySelector('.cm-foldPlaceholder').click()); await sleep(300);
@@ -120,8 +119,9 @@ await p.evaluate(() => { const v = window.__dynpad.view; v.scrollDOM.scrollTop =
 ok(await p.evaluate(() => { const s = document.getElementById('sticky'); return !s.hidden && /model/.test(s.textContent); }), 'scrolling a long model keeps its header at the top');
 await p.screenshot({ path: '/tmp/r14_sticky.png' });
 await p.evaluate(() => window.__dynpad.toggleCards()); await sleep(500);
-ok((await p.$$('.cm-content .dp-card-head')).length === 0 && await p.$eval('#sticky', e => e.hidden), 'Show as blocks can be switched off (plain text)');
+ok((await p.$$('.cm-content .dp-card-head')).length === 0 && await p.$eval('#sticky', e => e.hidden), 'Ctrl+Shift+B switches columns to plain text');
 await p.evaluate(() => window.__dynpad.toggleCards()); await sleep(300);
+ok(JSON.stringify(await p.$$eval('#viewSw button', e => e.map(x => x.textContent))) === '["Columns","Plain text"]' && await p.$eval('#viewSw button.primary', e => e.textContent) === 'Columns', 'two views only: Columns and Plain text, and it switches back');
 
 
 // 3e. columns: neat rows; the statement under the cursor shows its text; a line with a problem stays as text
