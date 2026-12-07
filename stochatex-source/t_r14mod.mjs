@@ -178,6 +178,12 @@ await p.mouse.up(); await sleep(400);
 const selTxt = await p.evaluate(() => { const v = window.__dynpad.view, s = v.state.selection.main; return v.state.sliceDoc(s.from, s.to); });
 ok(/^C\s+\/\/ consumption[\s\S]*\nY\s+\/\/ output\t+2$/.test(selTxt), 'dragging from one row to the next selects those two lines, no more and no less: ' + JSON.stringify(selTxt));
 
+// a selection is shaded, in text lines and over rows (drawn above the block backgrounds)
+await p.evaluate(() => { const v = window.__dynpad.view, t = v.state.doc.toString(); v.focus(); v.dispatch({ selection: { anchor: t.indexOf('model;'), head: t.indexOf('end;', t.indexOf('model;')) } }); }); await sleep(500);
+const shade = await p.evaluate(() => { const bs = [...document.querySelectorAll('.cm-selectionBackground')].map(b => b.getBoundingClientRect()).filter(r => r.width > 5 && r.height > 5); const layer = document.querySelector('.cm-selectionLayer'); return { n: bs.length, z: getComputedStyle(layer).zIndex, bg: getComputedStyle(document.querySelector('.cm-selectionBackground')).backgroundColor }; });
+ok(shade.n > 0 && shade.z === '3' && shade.bg === 'rgb(195, 217, 245)', 'a selection is shaded above the blocks and rows: ' + JSON.stringify(shade));
+await p.screenshot({ path: '/tmp/r14_sel.png' });
+await p.evaluate(() => { const v = window.__dynpad.view; v.dispatch({ selection: { anchor: v.state.doc.length } }); }); await sleep(300);
 // 3f. a description is edited where it is shown, and written where it lives in the file
 const editDesc = async (rowRe, value) => {
   await p.evaluate((re) => { const rw = [...document.querySelectorAll('.dp-row .rw')].find(x => new RegExp(re).test([...x.children].map(c => c.textContent).join('|'))); rw.querySelector('.ds.ed').dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); }, rowRe);
