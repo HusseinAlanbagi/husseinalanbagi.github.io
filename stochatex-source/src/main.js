@@ -377,6 +377,7 @@ const ui = {
     return { close: closeDock, setInfo: (t) => { $('dockInfo').textContent = t; $('dockInfo').title = t; }, get open() { return !$('dock').hidden && $('dockBody').firstChild === body; } };
   },
   addEditorButton(el) { $('edButtons').append(el); return () => el.remove(); },
+  addFileAction(a) { fileActions.add(a); return () => fileActions.delete(a); },
   addStatusItem(render) { const el = h('span', { class: 'status-item' }); $('statusItems').append(el); render(el); return () => el.remove(); },
   addCommand(cmd) { commands.set(cmd.id, cmd); clearTimeout(quickT); quickT = setTimeout(() => drawQuick(), 100); return () => { commands.delete(cmd.id); clearTimeout(quickT); quickT = setTimeout(() => drawQuick(), 100); }; },
   runCommand: (id) => commands.get(id)?.run(),
@@ -464,8 +465,12 @@ function renderTree() {
   }
   box.replaceChildren(...rows);
 }
+// extra entries for the file menu, added by modules: { label, test(path), run(path) }
+const fileActions = new Set();
 function fileMenu(p, anchor) {
+  const extra = [...fileActions].filter(a => { try { return a.test(p); } catch { return false; } });
   menu(anchor, [
+    ...extra.map(a => ({ label: a.label, onClick: () => a.run(p) })), ...(extra.length ? ['-'] : []),
     { label: 'Rename…', onClick: async () => { const to = await promptBox('Rename file', 'New name (folders with /)', p); if (to && to !== p && !projectApi.rename(p, to)) toast('A file with that name already exists.', 'err'); } },
     { label: 'Set as main file', disabled: !/\.tex$/i.test(p) || p === mainFile(), onClick: () => projectApi.setMain(p) },
     { label: 'Download', onClick: () => download(new Blob([projectApi.read(p)]), p.split('/').pop()) },
@@ -1228,10 +1233,12 @@ editor.setSections({
 events.on('files', () => editor.refreshSections());
 // quick-access icons on the left rail (pinned commands)
 // the rail is for panels and a few things that have no other button: Σ, Snippets, Dynare and IRF live on the toolbar
-const QUICK_DEFAULT = ['quick.findall', 'quick.insert'];
+const QUICK_DEFAULT = ['quick.findall', 'quick.insert', 'dynare.notepad'];
 const ON_TOOLBAR = ['equation.edit', 'equation.full', 'quick.snippets', 'dynare.export', 'irf.figure'];
 if (!prefs.get('quick.v11', false)) { const q = prefs.get('quick', null); if (Array.isArray(q)) prefs.set('quick', q.filter(id => !ON_TOOLBAR.includes(id))); prefs.set('quick.v11', true); }
-const QUICK_ICON = { 'quick.findall': 'findall', 'quick.insert': 'insert', 'equation.edit': 'sigma', 'equation.full': 'panel', 'quick.snippets': 'braces', 'dynare.export': 'swap', 'dynare.import': 'swap', 'irf.figure': 'wave', 'visual.toggle': 'eye', 'packages.tidy': 'sliders', 'nav.back': 'locate' };
+const QUICK_ICON = { 'dynare.notepad': 'notepad', 'quick.findall': 'findall', 'quick.insert': 'insert', 'equation.edit': 'sigma', 'equation.full': 'panel', 'quick.snippets': 'braces', 'dynare.export': 'swap', 'dynare.import': 'swap', 'irf.figure': 'wave', 'visual.toggle': 'eye', 'packages.tidy': 'sliders', 'nav.back': 'locate' };
+// round 14: the Dynare notepad joins the rail once (it can be unpinned)
+if (!prefs.get('quick.v14', false)) { const q = prefs.get('quick', null); if (Array.isArray(q) && !q.includes('dynare.notepad')) prefs.set('quick', [...q, 'dynare.notepad']); prefs.set('quick.v14', true); }
 const quickList = () => prefs.get('quick', QUICK_DEFAULT);
 function setQuick(list) { prefs.set('quick', list); drawQuick(); }
 function drawQuick() {

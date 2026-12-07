@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dynare notepad · StochaTeX</title>
+<meta name="description" content="A light editor for Dynare .mod files, part of StochaTeX: colours, autocomplete and checks as you type. Runs in your browser; your files stay on your computer.">
+<link rel="icon" type="image/svg+xml" href="../favicon.svg">
+<link rel="stylesheet" href="../app.css?v=966eaec49f">
+<link rel="stylesheet" href="notepad.css?v=2a98209340">
+<script>
+// the theme before anything is drawn (the same setting as StochaTeX's Appearance)
+try { const t = JSON.parse(localStorage.getItem('tb:m:dark-mode:theme') || '"system"'); document.documentElement.dataset.theme = t === 'system' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : t; } catch {}
+</script>
+</head>
+<body class="dp">
+<header class="dp-top">
+  <a class="dp-brand" href="../" title="Open StochaTeX" aria-label="Open StochaTeX"><span class="logo" aria-hidden="true"></span></a>
+  <span class="dp-title">Dynare notepad</span>
+  <button id="outlineBtn" class="ghost icon-only" title="Outline: blocks and equations" aria-label="Outline" aria-pressed="false"></button>
+  <div id="tabs" class="dp-tabs" role="tablist" aria-label="Open files"></div>
+  <span class="spacer"></span>
+  <span id="saveState" class="dp-save" role="status" aria-live="polite"></span>
+  <button id="folderChip" class="chip dp-folder" title="The folder MATLAB runs from: Ctrl+S saves into it"></button>
+  <button id="openBtn" class="ghost" title="Open a .mod file (Ctrl+O)"></button>
+  <button id="saveBtn" class="primary" title="Save (Ctrl+S)">Save</button>
+  <button id="moreBtn" class="ghost icon-only" title="More" aria-label="More" aria-haspopup="menu"></button>
+</header>
+<div class="dp-main">
+  <aside id="outline" class="dp-outline" hidden aria-label="Outline"></aside>
+  <div id="editor" class="dp-editor"></div>
+</div>
+<section id="problems" class="dp-problems" hidden aria-label="Problems"></section>
+<footer class="dp-status">
+  <span id="cursorPos"></span>
+  <span id="counts" class="dp-counts"></span>
+  <span class="spacer"></span>
+  <span class="dp-legend" title="Colours of the names you declared"><i class="k-endo"></i>variable <i class="k-exo"></i>shock <i class="k-param"></i>parameter <i class="k-local"></i>#local</span>
+  <span class="dp-ver" title="The checks are StochaTeX's own reading of the file; Dynare has the final word">Checks for Dynare 7.1 / 7.2</span>
+</footer>
+<script type="module" src="notepad.js?v=79a958e51f"></script>
+</body>
+</html>

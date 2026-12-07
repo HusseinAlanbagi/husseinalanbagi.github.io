@@ -6,6 +6,8 @@ await build({ entryPoints: ['src/main.js'], bundle: true, format: 'esm', outfile
   alias: { 'blake3-wasm/browser.js': './src/blake3-disabled.js' }, define: { global: 'globalThis' }, legalComments: 'none', logLevel: 'warning' });
 await build({ entryPoints: ['src/pdfwin.js'], bundle: true, format: 'esm', outfile: out + '/pdfwin.js', minify: !process.argv.includes('--dev'), target: 'es2022', legalComments: 'none', logLevel: 'warning' });
 fs.cpSync('static', out, { recursive: true });
+// the Dynare notepad (its own page: stochatex/dynare/)
+await build({ entryPoints: ['src/notepad/main.js'], bundle: true, format: 'esm', outfile: out + '/dynare/notepad.js', minify: !process.argv.includes('--dev'), target: 'es2022', legalComments: 'none', logLevel: 'warning' });
 // the engine worker with our patches (dates, BibTeX warnings, all errors at once, datetime2 language files);
 // it is a patched copy of the engine's own worker, so the engine must be the version it was made from
 const ENGINE = '0.2.2', eng = JSON.parse(fs.readFileSync('node_modules/@siglum/engine/package.json', 'utf8')).version;

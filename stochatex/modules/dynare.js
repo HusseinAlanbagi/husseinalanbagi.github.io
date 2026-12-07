@@ -127,8 +127,42 @@ export default {
       });
     }
 
+    // ---- the Dynare notepad: its own page (dynare/), for .mod files in the MATLAB folder or in this project ----
+    // A .mod file of this project is read and saved through this tab, over a BroadcastChannel.
+    const chan = 'BroadcastChannel' in window ? new BroadcastChannel('stochatex-dynpad') : null;
+    let fromPad = false;
+    if (chan) {
+      chan.onmessage = (e) => {
+        const m = e.data || {}; if (!m.pid || m.pid !== ctx.project.id) return;
+        if (m.type === 'read') {
+          const text = ctx.project.read(m.path), others = {};
+          for (const f of ctx.project.files()) if (/\.(mod|inc|dyn)$/i.test(f) && f !== m.path && ctx.project.isText(f)) others[f] = ctx.project.read(f);
+          chan.postMessage(typeof text === 'string' ? { type: 'file', req: m.req, ok: true, text, others, project: ctx.project.name } : { type: 'file', req: m.req, ok: false, error: `${m.path} is not in the project` });
+        } else if (m.type === 'write') {
+          fromPad = true; try { ctx.project.write(m.path, m.text); } finally { fromPad = false; }
+          // a read-only tab (the project is open in another tab too) does not answer; the tab that saved does
+          if (ctx.project.read(m.path) === m.text) chan.postMessage({ type: 'written', req: m.req, ok: true });
+        }
+      };
+      ctx.onDispose(() => chan.close());
+      ctx.on('change', (p, content) => { if (!fromPad && typeof content === 'string' && /\.(mod|inc|dyn)$/i.test(p)) chan.postMessage({ type: 'changed', pid: ctx.project.id, path: p, text: content }); });
+    }
+    function openNotepad(path) {
+      const q = path ? `?project=${encodeURIComponent(ctx.project.id)}&file=${encodeURIComponent(path)}&name=${encodeURIComponent(ctx.project.name || '')}` : '';
+      const w = window.open('', 'stochatex-dynare');
+      if (!w) return ctx.ui.toast('The browser blocked the new tab. Allow pop-ups for this site, or open dynare/ yourself.', 'err');
+      let blank = true; try { blank = !w.document.body || w.location.href === 'about:blank'; } catch {}
+      if (blank) w.location.href = new URL('dynare/' + q, document.baseURI).href;
+      else { if (path) chan?.postMessage({ type: 'open', pid: ctx.project.id, path, project: ctx.project.name }); w.focus(); }
+    }
+    ctx.ui.addCommand({ id: 'dynare.notepad', name: 'Dynare notepad: a light editor for .mod files (opens in its own tab)', run: () => openNotepad(/\.(mod|inc|dyn)$/i.test(ctx.project.activeFile || '') ? ctx.project.activeFile : null) });
+    ctx.ui.addFileAction({ label: 'Open in the Dynare notepad', test: (p) => /\.(mod|inc|dyn)$/i.test(p), run: (p) => openNotepad(p) });
+
     const btn = ctx.ui.addToolbarButton({ label: 'Dynare', icon: 'swap', title: 'Import a .mod file as equations and tables, or turn equations into Dynare code', onClick: () => ctx.ui.menu(btn.el, [
-      { heading: 'Dynare → LaTeX' },
+      { heading: 'Dynare notepad' },
+      { label: 'Open the Dynare notepad', title: 'A light editor for .mod files, with colours, autocomplete and checks. It works in your MATLAB folder.', onClick: () => openNotepad(null) },
+      ...mods().map(p => ({ label: `Open ${p} in the notepad`, onClick: () => openNotepad(p) })),
+      '-', { heading: 'Dynare → LaTeX' },
       ...mods().map(p => ({ label: `Import from ${p}`, onClick: () => importDialog(p) })),
       { label: 'Import a .mod file from your computer…', onClick: upload },
       '-', { heading: 'LaTeX → Dynare' },

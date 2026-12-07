@@ -40,6 +40,7 @@ const ICONS = {
   proof: 'M4 6h12 M4 11h8 M4 16h5 M13 17l3 3 5-6',
   plus: 'M12 5v14 M5 12h14', upload: 'M12 16V5 M7 9l5-5 5 5 M5 19h14', close: 'M6 6l12 12 M18 6L6 18',
   external: 'M14 5h5v5 M19 5l-8 8 M11 7H6a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1v-5',
+  notepad: 'M6 3h9l3 3v15H6z M15 3v3h3 M9 10h6 M9 14h6 M9 18h3',
   locate: 'M4 12h13 M12 7l5 5-5 5 M20 5v14', more: 'M5 12h.010 M12 12h.010 M19 12h.010', chevron: 'M6 9l6 6 6-6',
 };
 export function icon(name, size = 16) {

@@ -13,7 +13,7 @@ export function createModuleHost(app) {
       cm: app.editor.cm, h: app.ui.h,
       editor: Object.assign(Object.create(app.editor), wrap(app.editor, ['addCompletionSource', 'addKeymap']), { addExtension: (ext) => track(app.editor.addExtension(ext, id)) }),     // getters such as path stay live
       project: app.project,
-      ui: { ...app.ui, ...wrap(app.ui, ['addPanel', 'addToolbarButton', 'addCommand', 'addStatusItem', 'addEditorButton']) },
+      ui: { ...app.ui, ...wrap(app.ui, ['addPanel', 'addToolbarButton', 'addCommand', 'addStatusItem', 'addEditorButton', 'addFileAction']) },
       compile: { run: app.compile, runWith: (files, label) => app.compileWith(files, label), partial: () => app.partialPdf, last: () => app.lastResult, pageStarts: (file) => app.pageStarts(file) },
       pdf: app.pdf,
       goto: app.goto,

@@ -111,9 +111,14 @@ await test('clean the code: layout and equations, protected parts kept, a second
   const a = 'a\n b \nc', bb = 'a\nb\nc\nd', hs = CC.lineDiff(a, bb);
   assert.equal(CC.applyHunks(a, bb, hs, () => true), bb); assert.equal(CC.applyHunks(a, bb, hs, () => false), a);
 });
+await test('Dynare notepad checks (t_r14slips.mjs: missing ;, x( for x*(, capitals, the other checks)', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const r = spawnSync(process.execPath, [path.join(here, '../t_r14slips.mjs')], { encoding: 'utf8' });
+  assert.equal(r.status, 0, (r.stdout || '').split('\n').filter(l => /FAIL/.test(l)).join('\n') || r.stderr);
+});
 await test('published files carry versions (stamp)', () => {
   const ix = fs.readFileSync(path.join(app, 'index.html'), 'utf8');
-  assert.match(ix, /app\.css\?v=[0-9a-f]{10}/); assert.match(ix, /core\.js\?v=[0-9a-f]{10}/); assert.match(ix, /<script type="importmap">/);
+  assert.match(ix, /app\.css\?v=[0-9a-f]{10}/); assert.match(fs.readFileSync(path.join(app, 'dynare/index.html'), 'utf8'), /notepad\.js\?v=[0-9a-f]{10}/); assert.match(ix, /core\.js\?v=[0-9a-f]{10}/); assert.match(ix, /<script type="importmap">/);
   const v = JSON.parse(fs.readFileSync(path.join(app, 'version.json'), 'utf8')).v; assert.match(ix, new RegExp(`stx-version" content="${v}"`));
 });
 await test('the engine worker in the app has our patches', () => {

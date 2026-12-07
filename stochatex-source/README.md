@@ -9,7 +9,8 @@ The built app is in `../stochatex/`. This folder holds what is needed to rebuild
 - `t_*.mjs` — browser tests (need Chrome and `node serve.mjs`).
 
 Rebuild: `npm install`, copy `../stochatex` (without `core.js`, `runtime/`, `vendor/`) to `static/`, then `node build.mjs dist`,
-and copy `dist/core.js`, `dist/pdfwin.js` and `dist/engine-worker.js` into `../stochatex/`.
+and copy `dist/core.js`, `dist/pdfwin.js`, `dist/engine-worker.js` and `dist/dynare/notepad.js` into `../stochatex/`
+(the last is the Dynare notepad, `src/notepad/`; its checks are plain files in `../stochatex/dynare/lib/`, tested by `t_r14slips.mjs`).
 The TeX runtime in `../stochatex/runtime/` is not rebuilt by this script.
 
 - The engine worker is `engine-patches/worker.js` (our patches on the worker of @siglum/engine 0.2.2). The build stops if the

@@ -1,0 +1,674 @@
+// The Dynare notepad (stochatex/dynare/): a light editor for .mod files, separate from the paper.
+// Files: a linked MATLAB folder (Chrome / Edge; Ctrl+S writes the file in place), a single file opened from the
+// computer, or a .mod file of a StochaTeX project (read and saved through the StochaTeX tab, over a
+// BroadcastChannel). Unsaved text is kept in the browser, so a closed tab loses nothing.
+// The checks, colours and autocomplete come from ../../stochatex/dynare/lib (plain modules, tested in Node).
+import { EditorState, Compartment, StateEffect, StateField, RangeSetBuilder, EditorSelection } from '@codemirror/state';
+import { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection, Decoration, highlightSpecialChars, rectangularSelection } from '@codemirror/view';
+import { defaultKeymap, history, historyKeymap, indentWithTab, toggleComment, indentLess } from '@codemirror/commands';
+import { StreamLanguage, syntaxHighlighting, HighlightStyle, bracketMatching, indentOnInput, indentService, indentUnit } from '@codemirror/language';
+import { autocompletion, completionKeymap, closeBrackets, closeBracketsKeymap, snippetCompletion, acceptCompletion, startCompletion } from '@codemirror/autocomplete';
+import { linter, lintGutter, forceLinting, nextDiagnostic, setDiagnostics } from '@codemirror/lint';
+import { highlightSelectionMatches } from '@codemirror/search';
+import { tags as t } from '@lezer/highlight';
+import { findBar } from '../findbar.js';
+import { h, icon, modal, toast, menu, promptBox, confirmBox, download } from '../ui.js';
+import { lintMod, contextAt, tokenize } from '../../../stochatex/dynare/lib/mod-lint.js';
+import { BLOCKS, DECLS, COMMANDS, FUNCTIONS, SHOCK_WORDS, PRIORS } from '../../../stochatex/dynare/lib/dynare-words.js';
+import { parseMod, makePrinter } from '../../../stochatex/modules/lib/dynare.js';
+
+const $ = (id) => document.getElementById(id);
+const MOD = /Mac|iP(hone|ad)/.test(navigator.platform) ? '⌘' : 'Ctrl';
+const prefs = {
+  get(k, d) { try { const v = localStorage.getItem('tb:dynpad:' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem('tb:dynpad:' + k, JSON.stringify(v)); } catch {} },
+};
+// ---- a small key-value store in IndexedDB (folder handles, open tabs, unsaved text) --------------------------
+let dbp = null;
+const db = () => dbp ||= new Promise((res, rej) => { const r = indexedDB.open('stochatex-dynare', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+const kv = {
+  async get(k) { try { const d = await db(); return await new Promise((res, rej) => { const q = d.transaction('kv').objectStore('kv').get(k); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); }); } catch { return undefined; } },
+  async set(k, v) { try { const d = await db(); await new Promise((res, rej) => { const tx = d.transaction('kv', 'readwrite'); tx.objectStore('kv').put(v, k); tx.oncomplete = res; tx.onerror = tx.onabort = () => rej(tx.error); }); } catch (e) { console.warn('notepad store', e); } },
+  async del(k) { try { const d = await db(); await new Promise((res) => { const tx = d.transaction('kv', 'readwrite'); tx.objectStore('kv').delete(k); tx.oncomplete = tx.onerror = tx.onabort = res; }); } catch {} },
+};
+
+// ---- theme: the same setting as StochaTeX's Appearance ---------------------------------------------------------
+const LIGHT = { '--bg': '#edf0f4', '--panel': '#f7f8fa', '--panel-2': '#e9edf2', '--paper': '#ffffff', '--line': '#dfe4ea', '--line-2': '#c8d0da' };
+const DARK = { '--bg': '#0f1318', '--panel': '#151a21', '--panel-2': '#1f2630', '--paper': '#1a2029', '--line': '#272f3a', '--line-2': '#37414f' };
+const hex = (c) => [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16));
+const mix = (a, b, x) => '#' + hex(a).map((v, i) => Math.round(v + (hex(b)[i] - v) * x).toString(16).padStart(2, '0')).join('');
+function applyTheme() {
+  const read = (k, d) => { try { const v = localStorage.getItem('tb:m:dark-mode:' + k); return v == null ? d : JSON.parse(v); } catch { return d; } };
+  const s = read('theme', 'system'), dark = s === 'system' ? matchMedia('(prefers-color-scheme: dark)').matches : s === 'dark';
+  const root = document.documentElement; root.dataset.theme = dark ? 'dark' : 'light';
+  const b = read('bright', 100), x = (100 - b) / 100;
+  for (const [k, v] of Object.entries(dark ? DARK : LIGHT)) { if (b >= 100) root.style.removeProperty(k); else root.style.setProperty(k, dark ? mix(v, '#000000', x * 0.9) : mix(v, k === '--paper' ? '#ece6da' : '#c9c3b6', x * 0.85)); }
+}
+applyTheme();
+addEventListener('storage', (e) => { if (e.key && e.key.startsWith('tb:m:dark-mode:')) applyTheme(); });
+matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', applyTheme);
+
+// ---- colouring: the words of Dynare (a stream mode); declared names are coloured by type on top ---------------
+const STMT_WORDS = new Set([...Object.keys(BLOCKS), ...Object.keys(DECLS), ...Object.keys(COMMANDS), 'end', ...SHOCK_WORDS]);
+const OPT_HOLDERS = new Set([...Object.keys(COMMANDS), ...Object.keys(BLOCKS), ...Object.keys(DECLS)]);
+const modMode = {
+  name: 'dynare',
+  startState: () => ({ comment: false, start: true, opt: 0, expectOpt: false, holder: false }),
+  copyState: (s) => ({ ...s }),
+  token(stream, st) {
+    if (st.comment) { if (stream.skipTo('*/')) { stream.match('*/'); st.comment = false; } else stream.skipToEnd(); return 'comment'; }
+    if (stream.sol() && stream.match(/^\s*@#\s*\w*/)) { stream.skipToEnd(); return 'meta'; }
+    if (stream.eatSpace()) return null;
+    if (stream.match('//') || stream.match('%')) { stream.skipToEnd(); return 'comment'; }
+    if (stream.match('/*')) { st.comment = true; return 'comment'; }
+    if (stream.match(/^@\{[^}]*\}?/)) return 'meta';
+    if (stream.match(/^'[^'\n]*'?/) || stream.match(/^"[^"\n]*"?/)) { st.start = false; st.expectOpt = false; return 'string'; }
+    if (stream.match(/^\$[^$\n]*\$/)) { st.start = false; return 'special'; }
+    if (stream.match(/^(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/)) { st.start = false; st.expectOpt = false; return 'number'; }
+    if (stream.match(/^[A-Za-z_]\w*/)) {
+      const w = stream.current(), start = st.start; st.start = false;
+      if (st.opt === 1 && st.expectOpt) { st.expectOpt = false; return 'propertyName'; }
+      st.expectOpt = false;
+      if (start && STMT_WORDS.has(w)) { st.holder = OPT_HOLDERS.has(w); return 'keyword'; }
+      if (PRIORS.includes(w)) return 'atom';
+      if (FUNCTIONS[w] && /^\s*\(/.test(stream.string.slice(stream.pos))) return 'function';
+      st.holder = false;
+      return 'variableName';
+    }
+    const c = stream.next();
+    if (c === ';') { st.start = true; st.opt = 0; st.holder = false; st.expectOpt = false; return 'punctuation'; }
+    if (c === '(') { if (st.opt) st.opt++; else if (st.holder) { st.opt = 1; st.expectOpt = true; } st.holder = false; return 'bracket'; }
+    if (c === ')') { if (st.opt) st.opt--; return 'bracket'; }
+    if (c === ',' && st.opt === 1) { st.expectOpt = true; return 'punctuation'; }
+    if (c === '[' || c === ']') return 'bracket';
+    if (c === '#') { st.start = false; return 'meta'; }
+    st.start = false;
+    return 'operator';
+  },
+  languageData: { commentTokens: { line: '//', block: { open: '/*', close: '*/' } }, closeBrackets: { brackets: ['(', '[', "'", '"'] } },
+};
+const modLang = StreamLanguage.define(modMode);
+const style = HighlightStyle.define([
+  { tag: t.keyword, color: 'var(--dy-kw)', fontWeight: '600' }, { tag: t.comment, color: 'var(--syn-comment)', fontStyle: 'italic' },
+  { tag: [t.string, t.special(t.string)], color: 'var(--syn-arg)' }, { tag: t.number, color: 'var(--syn-math)' },
+  { tag: t.meta, color: '#a0527a', fontWeight: '500' }, { tag: t.propertyName, color: 'var(--dy-opt)' }, { tag: t.atom, color: 'var(--dy-opt)', fontStyle: 'italic' },
+  { tag: t.function(t.variableName), color: 'var(--ink)', fontWeight: '500' }, { tag: [t.bracket, t.operator, t.punctuation], color: 'var(--syn-brace)' },
+]);
+const theme = EditorView.theme({
+  '&.cm-focused': { outline: 'none' },
+  '&': { height: '100%', fontSize: 'var(--dp-size, 14px)', color: 'var(--ink)', backgroundColor: 'var(--paper)' },
+  '.cm-scroller': { fontFamily: 'var(--mono)', lineHeight: '1.6' },
+  '.cm-content': { padding: '10px 0', caretColor: 'var(--accent)' },
+  '.cm-gutters': { backgroundColor: 'var(--paper)', color: 'var(--faint)', border: 'none', borderRight: '1px solid var(--line)' },
+  '.cm-activeLine': { backgroundColor: 'var(--active-line)' }, '.cm-activeLineGutter': { backgroundColor: 'var(--active-line)', color: 'var(--ink)' },
+  '&.cm-focused .cm-selectionBackground, .cm-selectionBackground': { backgroundColor: 'var(--sel) !important' },
+  '.cm-cursor': { borderLeftColor: 'var(--accent)', borderLeftWidth: '2px' },
+  '.cm-tooltip': { backgroundColor: 'var(--panel)', color: 'var(--ink)', border: '1px solid var(--line)', borderRadius: '8px', boxShadow: '0 6px 24px rgba(0,0,0,.18)' },
+  '.cm-tooltip-autocomplete ul li[aria-selected]': { backgroundColor: 'var(--accent)', color: 'var(--accent-ink)' },
+  '.cm-tooltip-autocomplete ul li[aria-selected] .cm-completionDetail': { color: 'var(--accent-ink)' },
+  '.cm-panels': { backgroundColor: 'var(--panel)', color: 'var(--ink)', borderColor: 'var(--line)' },
+  '.cm-matchingBracket': { backgroundColor: 'var(--accent-soft)', outline: 'none' },
+  '.cm-flash': { backgroundColor: 'var(--flash)' },
+});
+
+// declared names by type, and the leads and lags, from the last check (a decoration field)
+const setSyms = StateEffect.define();
+const symField = StateField.define({
+  create: () => Decoration.none,
+  update(deco, tr) { for (const e of tr.effects) if (e.is(setSyms)) return e.value; return tr.docChanged ? deco.map(tr.changes) : deco; },
+  provide: (f) => EditorView.decorations.from(f),
+});
+const MARK = { endo: Decoration.mark({ class: 'cm-dy-endo' }), exo: Decoration.mark({ class: 'cm-dy-exo' }), exo_det: Decoration.mark({ class: 'cm-dy-exo' }), param: Decoration.mark({ class: 'cm-dy-param' }), local: Decoration.mark({ class: 'cm-dy-local' }), trend: Decoration.mark({ class: 'cm-dy-endo' }) };
+const LEAD = Decoration.mark({ class: 'cm-dy-lag lead' }), LAG = Decoration.mark({ class: 'cm-dy-lag lag' });
+function symbolDecorations(text, result) {
+  const ranges = [];
+  for (const tk of tokenize(text)) if (tk.t === 'id') { const s = result.symbols.get(tk.v); if (s && MARK[s.type]) ranges.push([tk.from, tk.to, MARK[s.type]]); }
+  for (const l of result.lags) if (l.to <= text.length) ranges.push([l.from, l.to, l.lag > 0 ? LEAD : LAG]);
+  ranges.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const b = new RangeSetBuilder(); let last = -1;
+  for (const [f, to, d] of ranges) { if (f < last) continue; b.add(f, to, d); last = to; }
+  return b.finish();
+}
+
+// ---- the checks, shown as underlines with hover cards and one-click fixes -------------------------------------
+let tabs = [], cur = null;                 // cur: the active tab
+let lastResult = null;
+const offAll = () => new Set(prefs.get('off', []));
+const offFile = (tab) => new Set(prefs.get('off:' + tab.key, []));
+function runChecks(view) {
+  const tab = cur; if (!tab) return [];
+  const text = view.state.doc.toString();
+  let r;
+  try { r = lintMod(text, { readFile: includeReader(tab), off: new Set([...offAll(), ...offFile(tab)]) }); }
+  catch (e) { console.error('Dynare notepad: the check failed', e); return []; }
+  lastResult = r; tab.result = r;
+  setTimeout(() => { if (cur === tab && view.state.doc.toString() === text) { view.dispatch({ effects: setSyms.of(symbolDecorations(text, r)) }); drawProblems(); drawOutline(); drawCounts(); } }, 0);
+  const len = view.state.doc.length;
+  return r.diagnostics.map(d => ({
+    from: Math.min(d.from, len), to: Math.min(Math.max(d.to, d.from), len), severity: d.severity,
+    message: d.title,
+    renderMessage: () => h('div', { class: 'dp-diag' }, h('div', { class: 't' }, d.title), h('div', { class: 'w' }, d.message), h('div', { class: 'r' }, `StochaTeX check · ${d.rule} · Dynare has the final word`)),
+    actions: [
+      ...d.fixes.map(f => ({ name: f.label, apply: (v) => { v.dispatch({ changes: f.changes, userEvent: 'input.fix' }); v.focus(); } })),
+      { name: 'Switch off…', markClass: 'dp-quiet', apply: (v, from) => switchOffMenu(d.rule, v, from) },
+    ],
+  }));
+}
+function switchOffMenu(rule, view, pos) {
+  const c = view.coordsAtPos(pos) || { left: 100, bottom: 100 };
+  menu({ x: c.left, y: c.bottom }, [{ heading: `This check: ${rule}` },
+    { label: 'Switch it off for this file', onClick: () => { const s = offFile(cur); s.add(rule); prefs.set('off:' + cur.key, [...s]); forceLinting(view); toast('Switched off for this file. ⋯ → Checks switched off brings it back.'); } },
+    { label: 'Switch it off for all files', onClick: () => { const s = offAll(); s.add(rule); prefs.set('off', [...s]); forceLinting(view); toast('Switched off for all files. ⋯ → Checks switched off brings it back.'); } }]);
+}
+
+// ---- autocomplete -------------------------------------------------------------------------------------------
+const BLOCK_SNIPPETS = {
+  model: 'model;\n\t${}\nend;', steady_state_model: 'steady_state_model;\n\t${}\nend;', initval: 'initval;\n\t${}\nend;', endval: 'endval;\n\t${}\nend;', histval: 'histval;\n\t${}\nend;',
+  shocks: 'shocks;\n\tvar ${e}; stderr ${0.01};\nend;', estimated_params: 'estimated_params;\n\t${name}, ${beta_pdf}, ${0.5}, ${0.2};\nend;', verbatim: 'verbatim;\n\t${}\nend;',
+};
+const typeWord = { endo: 'variable', exo: 'shock', exo_det: 'deterministic', param: 'parameter', local: '# local', trend: 'trend' };
+function completions(ctx) {
+  const word = ctx.matchBefore(/[A-Za-z_@#][\w]*/);
+  if (!word && !ctx.explicit) return null;
+  const from = word ? word.from : ctx.pos, text = ctx.state.doc.toString();
+  // @# directives
+  if (word && /^@#?/.test(word.text)) return { from, options: [
+    snippetCompletion('@#define ${name} = ${value}', { label: '@#define', type: 'keyword', detail: 'macro' }), snippetCompletion('@#include "${file.mod}"', { label: '@#include', type: 'keyword', detail: 'macro' }),
+    snippetCompletion('@#for ${i} in ${1:3}\n\t${}\n@#endfor', { label: '@#for', type: 'keyword', detail: 'loop' }), snippetCompletion('@#if ${condition}\n\t${}\n@#endif', { label: '@#if', type: 'keyword', detail: 'condition' }),
+    { label: '@#else', type: 'keyword' }, { label: '@#endif', type: 'keyword' }, { label: '@#endfor', type: 'keyword' }] };
+  // an option inside command( … )
+  const before = text.slice(Math.max(0, from - 3000), from);
+  const om = /(?:^|;)\s*([A-Za-z_]\w*)\s*\(((?:[^();]|\([^()]*\))*)$/.exec(before);
+  if (om && OPT_HOLDERS.has(om[1]) && /(^|,)\s*$/.test(om[2])) {
+    const name = om[1], opts = COMMANDS[name]?.opts || Object.fromEntries((BLOCKS[name]?.opts || DECLS[name]?.opts || []).map(o => [o, `Option of ${name}`]));
+    return { from, options: Object.entries(opts).map(([o, desc]) => { const [d, def] = String(desc).split(' · '); return { label: o, type: 'property', detail: def ? 'default ' + def : '', info: d }; }), validFor: /^\w*$/ };
+  }
+  const c = contextAt(text, from), syms = (cur?.result || lastResult)?.symbols || new Map();
+  const symOpts = (filter) => [...syms].filter(([, s]) => !filter || filter(s)).map(([n, s]) => ({ label: n, type: 'dy-' + (s.type === 'exo_det' ? 'exo' : s.type === 'trend' ? 'endo' : s.type), detail: typeWord[s.type] || '', info: [s.longName, s.tex ? `$${s.tex}$` : null].filter(Boolean).join(' · ') || undefined, boost: 2 }));
+  const fnOpts = () => Object.entries(FUNCTIONS).filter(([k]) => k === k.toLowerCase() || k === 'SUM').map(([k, d]) => snippetCompletion(`${k}(\${})`, { label: k, type: 'function', detail: 'function', info: d || undefined, boost: -1 }));
+  if (!c.block) {
+    if (c.atStart) return { from, options: [
+      ...Object.entries(BLOCKS).map(([k, b]) => snippetCompletion(BLOCK_SNIPPETS[k] || `${k};\n\t\${}\nend;`, { label: k, type: 'keyword', detail: 'block', info: b.desc, boost: ['model', 'initval', 'shocks', 'steady_state_model', 'estimated_params'].includes(k) ? 3 : 0 })),
+      ...Object.entries(DECLS).map(([k, d]) => ({ label: k, type: 'keyword', detail: 'declaration', info: d.desc, apply: k + ' ', boost: ['var', 'varexo', 'parameters'].includes(k) ? 4 : 0 })),
+      ...Object.entries(COMMANDS).map(([k, d]) => ({ label: k, type: 'keyword', detail: 'command', info: d.desc, boost: ['stoch_simul', 'steady', 'check', 'estimation', 'varobs'].includes(k) ? 2 : 0 })),
+      ...symOpts(s => s.type === 'param'),
+    ], validFor: /^\w*$/ };
+    return { from, options: [...symOpts(), ...fnOpts()], validFor: /^\w*$/ };
+  }
+  const kind = BLOCKS[c.block]?.kind;
+  const endOpt = { label: 'end', type: 'keyword', detail: `closes ${c.block}`, apply: 'end;', boost: 1 };
+  if (kind === 'shocks') {
+    if (c.atStart) return { from, options: [...SHOCK_WORDS.map(w => ({ label: w, type: 'keyword', detail: 'shocks', apply: w + ' ' })), endOpt], validFor: /^\w*$/ };
+    return { from, options: symOpts(s => s.type === 'exo' || s.type === 'exo_det' || s.type === 'endo'), validFor: /^\w*$/ };
+  }
+  if (kind === 'estim') {
+    const afterComma = /,\s*$/.test(text.slice(Math.max(0, from - 40), from)) && c.stmt.filter(x => x.v === ',').length === 1;
+    if (afterComma) return { from, options: PRIORS.map(p => ({ label: p, type: 'atom', detail: 'prior' })), validFor: /^\w*$/ };
+    return { from, options: [...(c.atStart ? [{ label: 'stderr', type: 'keyword', apply: 'stderr ' }, { label: 'corr', type: 'keyword', apply: 'corr ' }, endOpt] : []), ...symOpts(s => c.atStart ? s.type === 'param' : true)], validFor: /^\w*$/ };
+  }
+  return { from, options: [...symOpts(), ...fnOpts(), ...(c.atStart ? [endOpt] : [])], validFor: /^\w*$/ };
+}
+
+// ---- indentation: two spaces inside blocks ------------------------------------------------------------------
+const indent = indentService.of((ictx, pos) => {
+  const line = ictx.state.doc.lineAt(pos), text = ictx.state.doc.toString();
+  const c = contextAt(text, line.from);
+  if (!c.block) return 0;
+  if (/^\s*end\s*;?/.test(line.text) && line.from === pos - (line.text.length - line.text.trimStart().length)) return 0;
+  return ictx.unit;
+});
+
+// ---- the editor ----------------------------------------------------------------------------------------------
+const wrapC = new Compartment(), numC = new Compartment(), sizeC = new Compartment();
+const fb = findBar({
+  files: () => folder.files.map(f => f.path), read: (p) => folder.cache.get(p) ?? null, activePath: () => cur?.path ?? null,
+  onOpenFile: async (p, from, to) => { await openFolderFile(p); view.dispatch({ selection: { anchor: from, head: to }, scrollIntoView: true }); view.focus(); },
+});
+function extensions() {
+  return [
+    lineNumbersFor(), highlightActiveLineGutter(), highlightSpecialChars(), history(), drawSelection(), rectangularSelection(), indentOnInput(), bracketMatching(), closeBrackets(),
+    highlightActiveLine(), highlightSelectionMatches(), fb.extension, lintGutter(), modLang, syntaxHighlighting(style), theme, symField, indent, indentUnit.of('  '),
+    wrapC.of(prefs.get('wrap', false) ? EditorView.lineWrapping : []),
+    autocompletion({ override: [completions], activateOnTyping: true, icons: true }),
+    linter(runChecks, { delay: 350 }),
+    keymap.of([
+      { key: 'Tab', run: acceptCompletion }, ...fb.keys,
+      { key: 'Mod-s', run: () => (save(), true), preventDefault: true }, { key: 'Mod-Shift-s', run: () => (saveAs(), true), preventDefault: true },
+      { key: 'Mod-o', run: () => (openPicker(), true), preventDefault: true }, { key: 'Alt-n', run: (v) => nextDiagnostic(v) },
+      { key: 'F2', run: () => (renameSymbol(), true) }, { key: 'Mod-g', run: () => (goToLine(), true), preventDefault: true },
+      { key: 'Mod-/', run: toggleComment }, { key: 'Mod-=', run: () => (fontSize(1), true) }, { key: 'Mod--', run: () => (fontSize(-1), true) },
+      { key: 'Alt-w', run: () => (closeTab(cur), true) }, { key: 'Mod-Space', run: startCompletion },
+      ...closeBracketsKeymap, ...defaultKeymap, ...historyKeymap, ...completionKeymap, indentWithTab, { key: 'Shift-Tab', run: indentLess },
+    ]),
+    EditorView.updateListener.of((u) => { if (u.docChanged) changed(); if (u.selectionSet || u.docChanged) drawCursor(u.state); }),
+  ];
+}
+function lineNumbersFor() { return numC.of(prefs.get('numbers', true) ? lineNumbers() : []); }
+const view = new EditorView({ parent: $('editor'), state: EditorState.create({ doc: '', extensions: extensions() }) });
+document.documentElement.style.setProperty('--dp-size', prefs.get('size', 14) + 'px');
+function fontSize(d) { const s = Math.max(10, Math.min(24, prefs.get('size', 14) + d)); prefs.set('size', s); document.documentElement.style.setProperty('--dp-size', s + 'px'); view.requestMeasure(); }
+
+// ---- files ---------------------------------------------------------------------------------------------------
+// folder: the linked MATLAB folder; files: [{ path, handle }]; cache: path -> text (for @#include and All files)
+const folder = { dir: null, files: [], cache: new Map(), granted: false };
+const SKIP_DIR = /^(\+.*|\.git|\.svn|node_modules|__pycache__|Output|Graphs)$/;
+async function listFolder() {
+  if (!folder.dir) return;
+  const out = [];
+  async function walk(dir, prefix, depth) {
+    const entries = []; for await (const [name, hd] of dir.entries()) entries.push([name, hd]);
+    const mods = new Set(entries.filter(([n, x]) => x.kind === 'file' && /\.mod$/i.test(n)).map(([n]) => n.replace(/\.mod$/i, '')));
+    for (const [name, hd] of entries) {
+      if (hd.kind === 'directory') { if (depth < 4 && !SKIP_DIR.test(name) && !mods.has(name)) await walk(hd, prefix + name + '/', depth + 1); }
+      else if (/\.(mod|inc|dyn)$/i.test(name)) out.push({ path: prefix + name, handle: hd });
+      if (out.length > 400) return;
+    }
+  }
+  try { await walk(folder.dir, '', 0); } catch (e) { console.warn(e); }
+  out.sort((a, b) => a.path.localeCompare(b.path));
+  folder.files = out;
+  await Promise.all(out.map(async f => { try { folder.cache.set(f.path, await (await f.handle.getFile()).text()); } catch {} }));
+  drawFolder();
+}
+// @#include "x": from the folder (relative to the file, then the folder root)
+function includeReader(tab) {
+  if (tab.kind === 'project') return (name) => (bridge.files.get(tab.pid + ':' + name) ?? undefined);
+  if (tab.kind !== 'folder' || !folder.granted) return undefined;
+  const dir = tab.path.includes('/') ? tab.path.slice(0, tab.path.lastIndexOf('/') + 1) : '';
+  return (name) => {
+    const n = name.replace(/^\.\//, '');
+    for (const p of [dir + n, n]) { const open = tabs.find(x => x.kind === 'folder' && x.path === p); if (open) return open === cur ? view.state.doc.toString() : open.state.doc.toString(); if (folder.cache.has(p)) return folder.cache.get(p); }
+    return null;
+  };
+}
+async function permission(dir, ask) {
+  if (!dir.queryPermission) return true;   // a handle that needs no permission (the browser's own storage, in tests)
+  try { let s = await dir.queryPermission({ mode: 'readwrite' }); if (s !== 'granted' && ask) s = await dir.requestPermission({ mode: 'readwrite' }); return s === 'granted'; } catch { return false; }
+}
+async function linkFolder(dir) {
+  folder.dir = dir; folder.granted = true; await kv.set('folder', dir);
+  await listFolder();
+  toast(`Linked “${dir.name || 'the folder'}”: Ctrl+S saves straight into it.`);
+  if (!tabs.length && folder.files.length) { const first = folder.files.find(f => /\.mod$/i.test(f.path)); if (first) openFolderFile(first.path); }
+  else drawWelcome();
+}
+async function pickFolder() {
+  if (!window.showDirectoryPicker) return toast('Linking a folder needs Chrome or Edge on a computer. You can still open a file and save it.', 'err');
+  let dir; try { dir = await window.showDirectoryPicker({ id: 'stochatex-matlab', mode: 'readwrite' }); } catch { return; }
+  await linkFolder(dir);
+}
+async function reconnect() {
+  if (!folder.dir) return pickFolder();
+  folder.granted = await permission(folder.dir, true);
+  if (folder.granted) { await listFolder(); for (const tb of tabs) if (tb.kind === 'folder') { if (!tb.handle) { const f = folder.files.find(x => x.path === tb.path); if (f) { tb.handle = f.handle; tb.mtime = 0; } } await refreshTab(tb, true); } if (cur) forceLinting(view); }
+  drawFolder();
+}
+function drawFolder() {
+  const chip = $('folderChip');
+  if (!folder.dir) { chip.replaceChildren(icon('folder', 14), h('span', { class: 'chip-name' }, 'Link the MATLAB folder')); chip.dataset.state = 'off'; chip.title = 'Choose the folder MATLAB runs your .mod files from. Ctrl+S then saves straight into it (Chrome or Edge).'; return; }
+  chip.replaceChildren(h('span', { class: 'chip-state' }), h('span', { class: 'chip-name' }, folder.dir.name));
+  chip.dataset.state = folder.granted ? '' : 'off';
+  chip.title = folder.granted ? `MATLAB folder: ${folder.dir.name} · ${folder.files.length} .mod/.inc file${folder.files.length === 1 ? '' : 's'}. Click for its files.` : `Click to reconnect “${folder.dir.name}” (the browser asks again after a restart)`;
+}
+$('folderChip').onclick = () => {
+  if (!folder.dir) return pickFolder();
+  if (!folder.granted) return reconnect();
+  menu($('folderChip'), [
+    { heading: folder.dir.name }, ...folder.files.slice(0, 60).map(f => ({ label: f.path, hint: tabs.some(x => x.kind === 'folder' && x.path === f.path) ? 'open' : '', onClick: () => openFolderFile(f.path) })),
+    ...(folder.files.length ? [] : [{ label: 'No .mod files yet', disabled: true, onClick: () => {} }]),
+    '-', { label: 'New .mod file in this folder…', onClick: () => newFile(true) }, { label: 'Look again for files', onClick: () => listFolder().then(() => toast(`${folder.files.length} files.`)) },
+    { label: 'Link another folder…', onClick: pickFolder }, { label: 'Unlink this folder', onClick: async () => { folder.dir = null; folder.files = []; folder.cache.clear(); folder.granted = false; await kv.del('folder'); drawFolder(); } },
+  ]);
+};
+
+// tabs: { key, kind: folder | file | project | new, name, path, handle, pid, project, state, saved, mtime, result }
+const newState = (doc, sel) => EditorState.create({ doc, selection: sel, extensions: extensions() });
+function addTab(tab, text) {
+  tab.state = newState(text); tab.saved = tab.saved ?? text;
+  tabs.push(tab); switchTo(tab); persistTabs();
+  if (text !== tab.saved || tab.kind === 'new') kv.set('draft:' + tab.key, { text, saved: tab.saved });
+  return tab;
+}
+function switchTo(tab) {
+  if (cur && cur !== tab) cur.state = view.state;
+  cur = tab; view.setState(tab.state); lastResult = tab.result || null;
+  drawTabs(); drawSave(); drawWelcome(); drawCursor(view.state); forceLinting(view); view.focus();
+  prefs.set('active', tab.key);
+  document.title = `${tab.name} · Dynare notepad`;
+}
+async function closeTab(tab) {
+  if (!tab) return;
+  const text = tab === cur ? view.state.doc.toString() : tab.state.doc.toString();
+  if (text !== tab.saved && !(await confirmBox('Close without saving?', `${tab.name} has changes that are not saved. Close it anyway?`, 'Close', true))) return;
+  const i = tabs.indexOf(tab); tabs.splice(i, 1); await kv.del('draft:' + tab.key);
+  if (cur === tab) { cur = null; if (tabs.length) switchTo(tabs[Math.min(i, tabs.length - 1)]); else { view.setState(newState('')); lastResult = null; drawProblems(); drawOutline(); drawCounts(); drawWelcome(); drawSave(); drawTabs(); document.title = 'Dynare notepad · StochaTeX'; } }
+  else drawTabs();
+  persistTabs();
+}
+async function openFolderFile(path) {
+  const open = tabs.find(x => x.kind === 'folder' && x.path === path); if (open) return switchTo(open);
+  const f = folder.files.find(x => x.path === path); if (!f) return toast(`${path} is not in the folder.`, 'err');
+  try { const file = await f.handle.getFile(), text = await file.text(); addTab({ key: 'folder:' + path, kind: 'folder', name: path.split('/').pop(), path, handle: f.handle, mtime: file.lastModified, saved: text }, text); folder.cache.set(path, text); }
+  catch (e) { toast(`Could not read ${path}: ${e.message}`, 'err'); }
+}
+async function openPicker() {
+  if (window.showOpenFilePicker) {
+    let hs; try { hs = await window.showOpenFilePicker({ id: 'stochatex-mod', types: [{ description: 'Dynare files', accept: { 'text/plain': ['.mod', '.inc', '.dyn'] } }], multiple: true }); } catch { return; }
+    for (const hd of hs) {
+      // a file inside the linked folder opens as that folder's file
+      if (folder.dir && folder.granted) { try { const parts = await folder.dir.resolve(hd); if (parts) { await listFolder(); await openFolderFile(parts.join('/')); continue; } } catch {} }
+      const file = await hd.getFile(), text = await file.text();
+      addTab({ key: 'file:' + file.name + ':' + Date.now().toString(36), kind: 'file', name: file.name, path: file.name, handle: hd, mtime: file.lastModified, saved: text }, text);
+      try { await kv.set('handle:' + cur.key, hd); } catch {}
+    }
+    return;
+  }
+  const input = h('input', { type: 'file', accept: '.mod,.inc,.dyn,.txt', multiple: true });
+  input.onchange = async () => { for (const f of input.files) { const text = await f.text(); addTab({ key: 'file:' + f.name + ':' + Date.now().toString(36), kind: 'file', name: f.name, path: f.name, handle: null, saved: text }, text); } };
+  input.click();
+}
+async function newFile(inFolder = false) {
+  let name = await promptBox('New .mod file', 'File name', 'model.mod'); if (!name) return;
+  if (!/\.\w+$/.test(name)) name += '.mod';
+  if (inFolder && folder.dir && folder.granted) {
+    if (folder.files.some(f => f.path.toLowerCase() === name.toLowerCase())) return toast(`${name} already exists in the folder.`, 'err');
+    try { const parts = name.split('/'); let dir = folder.dir; for (const p of parts.slice(0, -1)) dir = await dir.getDirectoryHandle(p, { create: true }); const hd = await dir.getFileHandle(parts.pop(), { create: true }); const w = await hd.createWritable(); await w.write(''); await w.close(); await listFolder(); await openFolderFile(name); }
+    catch (e) { toast(`Could not create ${name}: ${e.message}`, 'err'); }
+    return;
+  }
+  addTab({ key: 'new:' + Date.now().toString(36), kind: 'new', name, path: name, saved: '' }, '');
+}
+
+// ---- saving ----------------------------------------------------------------------------------------------------
+async function save() {
+  const tab = cur; if (!tab) return;
+  const text = view.state.doc.toString();
+  try {
+    if (tab.kind === 'folder' && !tab.handle) { if (!folder.granted) await reconnect(); const f = folder.files.find(x => x.path === tab.path); if (f) { tab.handle = f.handle; tab.mtime = 0; } }
+    if (tab.kind === 'project') { await bridge.write(tab, text); }
+    else if (tab.handle) {
+      if (tab.kind === 'folder' && !folder.granted && !(await permission(folder.dir, true))) throw new Error('the folder is not connected');
+      const disk = await tab.handle.getFile();
+      if (tab.mtime && disk.lastModified > tab.mtime + 1 && (await disk.text()) !== tab.saved && !(await confirmBox('Changed outside', `${tab.name} was changed outside the notepad (in MATLAB?) since you opened it. Save over it?`, 'Save over it', true))) return;
+      const w = await tab.handle.createWritable(); await w.write(text); await w.close();
+      tab.mtime = (await tab.handle.getFile()).lastModified;
+      if (tab.kind === 'folder') folder.cache.set(tab.path, text);
+    } else return saveAs();
+    tab.saved = text; await kv.del('draft:' + tab.key); drawSave(); drawTabs();
+  } catch (e) { setSave('err', `Not saved: ${e.message}`); toast(`Could not save ${tab.name}: ${e.message}`, 'err'); }
+}
+async function saveAs() {
+  const tab = cur; if (!tab) return;
+  const text = view.state.doc.toString();
+  if (folder.dir && folder.granted && tab.kind !== 'folder') {
+    const name = await promptBox(`Save in “${folder.dir.name}”`, 'File name in the MATLAB folder', tab.name); if (!name) return;
+    if (folder.files.some(f => f.path === name) && !(await confirmBox('Replace?', `${name} already exists in the folder. Replace it?`, 'Replace', true))) return;
+    try { const hd = await folder.dir.getFileHandle(name, { create: true }); const w = await hd.createWritable(); await w.write(text); await w.close(); await listFolder();
+      Object.assign(tab, { kind: 'folder', key: 'folder:' + name, name: name.split('/').pop(), path: name, handle: hd, mtime: (await hd.getFile()).lastModified, saved: text });
+      drawTabs(); drawSave(); persistTabs(); toast(`Saved as ${name} in ${folder.dir.name}.`); } catch (e) { toast(`Could not save: ${e.message}`, 'err'); }
+    return;
+  }
+  if (window.showSaveFilePicker) {
+    let hd; try { hd = await window.showSaveFilePicker({ id: 'stochatex-mod', suggestedName: tab.name, types: [{ description: 'Dynare file', accept: { 'text/plain': ['.mod', '.inc'] } }] }); } catch { return; }
+    const w = await hd.createWritable(); await w.write(text); await w.close();
+    Object.assign(tab, { kind: 'file', handle: hd, name: hd.name, path: hd.name, mtime: (await hd.getFile()).lastModified, saved: text });
+    try { await kv.set('handle:' + tab.key, hd); } catch {}
+    drawTabs(); drawSave(); persistTabs(); return;
+  }
+  download(new Blob([text], { type: 'text/plain' }), tab.name); tab.saved = text; drawSave(); drawTabs();
+}
+let draftT = 0;
+function changed() {
+  drawSave(); drawTabs();
+  clearTimeout(draftT); const tab = cur;
+  draftT = setTimeout(() => { if (!tab) return; const text = tab === cur ? view.state.doc.toString() : tab.state.doc.toString(); if (text !== tab.saved) kv.set('draft:' + tab.key, { text, saved: tab.saved }); else kv.del('draft:' + tab.key); }, 500);
+}
+function setSave(state, text) { const el = $('saveState'); el.dataset.state = state; el.textContent = text; }
+function drawSave() {
+  if (!cur) return setSave('', '');
+  const dirty = view.state.doc.toString() !== cur.saved;
+  const where = cur.kind === 'folder' ? `in ${folder.dir?.name || 'the folder'}` : cur.kind === 'project' ? `in the StochaTeX project${cur.project ? ' “' + cur.project + '”' : ''}` : cur.kind === 'file' ? 'to the file' : '';
+  setSave(dirty ? 'unsaved' : '', dirty ? 'Not saved' : cur.kind === 'new' ? 'Not saved yet' : `Saved ${where}`);
+  $('saveBtn').disabled = !dirty && cur.kind !== 'new';
+}
+async function persistTabs() {
+  await kv.set('tabs', tabs.map(x => ({ key: x.key, kind: x.kind, name: x.name, path: x.path, pid: x.pid, project: x.project, ppath: x.ppath })));
+}
+// a file changed outside (MATLAB's editor): reload it when the window comes back, or ask if there are edits here
+async function refreshTab(tab, quiet = false) {
+  if (!tab.handle || (tab.kind === 'folder' && !folder.granted)) return;
+  let file; try { file = await tab.handle.getFile(); } catch { return; }
+  if (!tab.mtime || file.lastModified <= tab.mtime) return;
+  const disk = await file.text(); tab.mtime = file.lastModified;
+  if (disk === tab.saved) return;
+  const here = tab === cur ? view.state.doc.toString() : tab.state.doc.toString();
+  if (here !== tab.saved && !(await confirmBox('Changed outside', `${tab.name} was changed outside the notepad, and it also has unsaved changes here. Load the version from the disk (your changes here are lost)?`, 'Load from disk', true))) return;
+  tab.saved = disk;
+  if (tab === cur) { const sel = view.state.selection.main.head; view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: disk }, selection: { anchor: Math.min(sel, disk.length) } }); }
+  else tab.state = newState(disk);
+  if (tab.kind === 'folder') folder.cache.set(tab.path, disk);
+  drawSave(); drawTabs(); if (!quiet) toast(`${tab.name} changed outside: loaded the new version.`);
+}
+addEventListener('focus', async () => { for (const tb of [...tabs]) await refreshTab(tb); if (folder.granted) listFolder(); });
+addEventListener('beforeunload', (e) => { if (tabs.some(x => (x === cur ? view.state.doc.toString() : x.state.doc.toString()) !== x.saved)) { e.preventDefault(); e.returnValue = ''; } });
+
+// ---- a .mod file of a StochaTeX project, through the StochaTeX tab ------------------------------------------------
+const bridge = {
+  ch: 'BroadcastChannel' in window ? new BroadcastChannel('stochatex-dynpad') : null, waits: new Map(), files: new Map(),
+  ask(msg, ms = 2500) { return new Promise((res, rej) => { if (!this.ch) return rej(new Error('this browser cannot link tabs')); const req = Math.random().toString(36).slice(2); this.waits.set(req, { res, rej }); this.ch.postMessage({ ...msg, req }); setTimeout(() => { if (this.waits.delete(req)) rej(new Error('the StochaTeX tab with this project is not open')); }, ms); }); },
+  async read(pid, path) { const r = await this.ask({ type: 'read', pid, path }); if (!r.ok) throw new Error(r.error || 'not found'); for (const [p, x] of Object.entries(r.others || {})) this.files.set(pid + ':' + p, x); return r; },
+  async write(tab, text) { const r = await this.ask({ type: 'write', pid: tab.pid, path: tab.ppath, text }); if (!r.ok) throw new Error(r.error || 'not saved'); },
+};
+if (bridge.ch) bridge.ch.onmessage = async (e) => {
+  const m = e.data || {};
+  if (m.req && bridge.waits.has(m.req) && (m.type === 'file' || m.type === 'written')) { bridge.waits.get(m.req).res(m); bridge.waits.delete(m.req); return; }
+  if (m.type === 'open') openProjectFile(m.pid, m.path, m.project);
+  if (m.type === 'changed') {
+    const tab = tabs.find(x => x.kind === 'project' && x.pid === m.pid && x.ppath === m.path); if (!tab || m.text === tab.saved) return;
+    const here = tab === cur ? view.state.doc.toString() : tab.state.doc.toString();
+    if (here !== tab.saved) return toast(`${tab.name} changed in StochaTeX too. Saving here replaces that version.`);
+    tab.saved = m.text; if (tab === cur) view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: m.text } }); else tab.state = newState(m.text); drawSave();
+  }
+};
+async function openProjectFile(pid, path, project) {
+  const open = tabs.find(x => x.kind === 'project' && x.pid === pid && x.ppath === path); if (open) return switchTo(open);
+  try { const r = await bridge.read(pid, path); addTab({ key: `project:${pid}:${path}`, kind: 'project', name: path.split('/').pop(), path, ppath: path, pid, project: r.project || project, saved: r.text }, r.text); }
+  catch (e) { toast(`Could not open ${path} from StochaTeX: ${e.message}.`, 'err'); }
+}
+
+// ---- drawing: tabs, welcome, outline, problems, counts, cursor --------------------------------------------------------
+function drawTabs() {
+  $('tabs').replaceChildren(...tabs.map(tb => {
+    const dirty = (tb === cur ? view.state.doc.toString() : tb.state.doc.toString()) !== tb.saved;
+    const b = h('div', { class: 'dp-tab', role: 'tab', tabindex: 0, 'aria-selected': String(tb === cur), title: `${tb.path} · ${tb.kind === 'folder' ? 'MATLAB folder' : tb.kind === 'project' ? 'StochaTeX project' + (tb.project ? ' “' + tb.project + '”' : '') : tb.kind === 'file' ? 'a file on this computer' : 'not saved yet'}`, onClick: () => switchTo(tb), onKeydown: (e) => { if (e.key === 'Enter') switchTo(tb); } },
+      tb.kind === 'project' ? h('span', { class: 'src' }, '§') : null, h('span', { class: 'nm' }, tb.name), dirty ? h('span', { class: 'dot', title: 'Not saved' }) : null,
+      h('button', { class: 'x', title: 'Close (Alt+W)', 'aria-label': 'Close ' + tb.name, onClick: (e) => { e.stopPropagation(); closeTab(tb); } }, icon('close', 12)));
+    return b;
+  }));
+}
+function drawWelcome() {
+  $('editor').querySelector('.dp-welcome')?.remove();
+  if (tabs.length) return;
+  $('editor').append(h('div', { class: 'dp-welcome' }, h('div', {},
+    h('h1', {}, 'Dynare notepad'),
+    h('p', {}, 'A light editor for your .mod files: colours, autocomplete, and checks as you type for a missing ;, a missing * before a bracket, wrong capitals and more.'),
+    h('div', { class: 'row' },
+      window.showDirectoryPicker ? h('button', { class: 'primary', onClick: () => (folder.dir && !folder.granted ? reconnect() : pickFolder()) }, icon('folder'), folder.dir && !folder.granted ? `Reconnect “${folder.dir.name}”` : 'Link the MATLAB folder') : null,
+      h('button', { onClick: openPicker }, 'Open a .mod file'), h('button', { onClick: () => newFile(!!(folder.dir && folder.granted)) }, 'New file')),
+    h('p', { style: { fontSize: '12px', marginTop: '14px' } }, window.showDirectoryPicker ? 'With the folder linked, Ctrl+S saves straight into it, so MATLAB sees the change at once.' : 'Saving straight into a folder needs Chrome or Edge; here Save downloads the file.'))));
+}
+function drawOutline() {
+  const el = $('outline'); if (el.hidden) return;
+  const r = cur?.result;
+  if (!r || !r.outline.length) { el.replaceChildren(h('div', { class: 'o-head' }, 'Outline'), h('div', { class: 'o-empty' }, 'Blocks and equations appear here.')); return; }
+  el.replaceChildren(h('div', { class: 'o-head' }, 'Outline'), ...r.outline.map(o => h('button', { class: 'o-' + o.kind, title: o.label, onClick: () => { view.dispatch({ selection: { anchor: o.from }, effects: EditorView.scrollIntoView(o.from, { y: 'start', yMargin: 40 }) }); view.focus(); } }, o.label)));
+}
+$('outlineBtn').append(icon('outline'));
+$('outlineBtn').onclick = () => { const el = $('outline'); el.hidden = !el.hidden; $('outlineBtn').setAttribute('aria-pressed', String(!el.hidden)); $('outlineBtn').classList.toggle('on', !el.hidden); prefs.set('outline', !el.hidden); drawOutline(); view.requestMeasure(); };
+if (prefs.get('outline', false)) { $('outline').hidden = false; $('outlineBtn').classList.add('on'); }
+let problemsOpen = prefs.get('problemsOpen', true);
+function drawProblems() {
+  const el = $('problems'), ds = cur?.result?.diagnostics || [];
+  if (!ds.length) { el.hidden = true; el.replaceChildren(); view.requestMeasure(); return; }
+  const n = (s) => ds.filter(d => d.severity === s).length, ne = n('error'), nw = n('warning'), ni = n('info');
+  const groupFix = (group, label) => {
+    const list = ds.filter(d => d.group === group && d.fixes[0]); if (list.length < 2) return null;
+    return h('button', { title: 'Apply the first fix of each, in one step (Ctrl+Z undoes it)', onClick: () => { const seen = new Set(), changes = []; for (const d of list) for (const c of d.fixes[0].changes) { const k = c.from + ':' + c.to; if (!seen.has(k)) { seen.add(k); changes.push(c); } } view.dispatch({ changes: changes.sort((a, b) => a.from - b.from), userEvent: 'input.fix' }); view.focus(); toast(`${label}: ${list.length} places.`); } }, `${label} (${list.length})`);
+  };
+  const bar = h('div', { class: 'p-bar' },
+    h('button', { class: 'ghost icon-only', title: problemsOpen ? 'Hide the list' : 'Show the list', 'aria-label': 'Show or hide the list', onClick: () => { problemsOpen = !problemsOpen; prefs.set('problemsOpen', problemsOpen); drawProblems(); } }, icon('chevron', 14)),
+    ne ? h('b', { class: 'n-err' }, `${ne} error${ne > 1 ? 's' : ''}`) : null, nw ? h('b', { class: 'n-warn' }, `${nw} slip${nw > 1 ? 's' : ''}`) : null, ni ? h('span', { class: 'n-info' }, `${ni} note${ni > 1 ? 's' : ''}`) : null,
+    h('span', { class: 'n-info' }, `· Alt+N: next`),
+    groupFix('semi', 'Add all missing ;'), groupFix('star', 'Insert all missing *'));
+  const list = problemsOpen ? h('div', { class: 'p-list' }, ds.map(d => h('button', { class: 'p-row', title: d.message, onClick: () => { view.dispatch({ selection: { anchor: d.from, head: d.to }, scrollIntoView: true }); view.focus(); } },
+    h('span', { class: 'sev ' + d.severity }), h('span', { class: 'ln' }, 'line ' + view.state.doc.lineAt(Math.min(d.from, view.state.doc.length)).number), h('span', { class: 't' }, d.title)))) : null;
+  el.replaceChildren(bar, list || ''); el.hidden = false; view.requestMeasure();
+}
+function drawCounts() {
+  const s = cur?.result?.stats; const el = $('counts');
+  if (!s) return el.replaceChildren();
+  const bad = s.equations !== s.endogenous && s.equations > 0;
+  el.replaceChildren(h('span', { class: bad ? 'bad' : '' }, h('b', {}, s.equations), ` equation${s.equations === 1 ? '' : 's'} · `, h('b', {}, s.endogenous), ` variable${s.endogenous === 1 ? '' : 's'}`), ` · ${s.shocks} shock${s.shocks === 1 ? '' : 's'} · ${s.parameters} parameter${s.parameters === 1 ? '' : 's'}`);
+}
+function drawCursor(state) { const p = state.selection.main.head, l = state.doc.lineAt(p); $('cursorPos').textContent = `Line ${l.number}, column ${p - l.from + 1}`; }
+
+// ---- tools: rename, go to line, tidy, copy as LaTeX ---------------------------------------------------------------------
+async function renameSymbol() {
+  if (!cur) return;
+  const text = view.state.doc.toString(), pos = view.state.selection.main.head;
+  const tok = tokenize(text).find(x => x.t === 'id' && x.from <= pos && pos <= x.to);
+  const syms = cur.result?.symbols;
+  if (!tok || !syms?.has(tok.v)) return toast('Put the cursor on a declared name (a variable, shock or parameter), then press F2.');
+  const to = await promptBox(`Rename ${tok.v}`, `New name for ${tok.v} (everywhere in this file${cur.kind === 'folder' ? ' and the files it @#includes' : ''})`, tok.v);
+  if (!to || to === tok.v) return;
+  if (!/^[A-Za-z_]\w*$/.test(to)) return toast('A name starts with a letter and has only letters, digits and _.', 'err');
+  if (syms.has(to)) return toast(`${to} is already declared.`, 'err');
+  const changes = (src) => tokenize(src).filter(x => x.t === 'id' && x.v === tok.v).map(x => ({ from: x.from, to: x.to, insert: to }));
+  const here = changes(text); view.dispatch({ changes: here, userEvent: 'input.rename' });
+  let more = 0;
+  if (cur.kind === 'folder') {
+    for (const inc of cur.result?.macro?.includes || []) {
+      if (!inc.found) continue; const dir = cur.path.includes('/') ? cur.path.slice(0, cur.path.lastIndexOf('/') + 1) : '';
+      const p = [dir + inc.name, inc.name].find(x => folder.cache.has(x)); if (!p) continue;
+      const src = folder.cache.get(p), ch = changes(src); if (!ch.length) continue;
+      const back = cur; await openFolderFile(p); view.dispatch({ changes: ch, userEvent: 'input.rename' }); more += ch.length; switchTo(back);
+    }
+  }
+  toast(`Renamed ${here.length + more} place${here.length + more === 1 ? '' : 's'}` + (more ? ` (${more} in included files, opened and not saved yet)` : '') + '. Ctrl+Z undoes it.');
+}
+async function goToLine() {
+  const n = await promptBox('Go to line', `Line (1–${view.state.doc.lines})`, ''); if (!n) return;
+  const k = Math.max(1, Math.min(view.state.doc.lines, parseInt(n, 10) || 1)), l = view.state.doc.line(k);
+  view.dispatch({ selection: { anchor: l.from }, effects: EditorView.scrollIntoView(l.from, { y: 'center' }) }); view.focus();
+}
+// Tidy: trailing spaces; inside blocks, two spaces of indent and end; at the margin; one model equation per line;
+// spaces around the = of an equation or a value. Nothing else changes, and Ctrl+Z undoes it.
+function tidy() {
+  const doc = view.state.doc, r = cur?.result; if (!r) return;
+  const inBlock = (pos) => r.blocks.find(b => b.from < pos && pos < b.to);
+  const changes = []; let n = 0;
+  for (let i = 1; i <= doc.lines; i++) {
+    const l = doc.line(i); let s = l.text;
+    if (/^\s*@#/.test(s) || /^\s*(\/\/|%)/.test(s)) { const t2 = s.replace(/\s+$/, ''); if (t2 !== s) { changes.push({ from: l.from, to: l.to, insert: t2 }); n++; } continue; }
+    const b = inBlock(l.from + (s.length - s.trimStart().length));
+    let out = s.replace(/\s+$/, '');
+    if (b && b.kind !== 'verbatim') {
+      const body = out.trim();
+      if (/^end\s*;/.test(body) || !body) out = body;
+      else {
+        let x = body;
+        const code = x.replace(/\/\/.*$|%.*$/, ''), comment = x.slice(code.length);
+        const eqSpace = (x) => ((b.kind === 'model' || b.kind === 'assign') && !/==|<=|>=|!=/.test(x) && (x.match(/=/g) || []).length === 1 ? x.replace(/\s*=\s*/, ' = ') : x);
+        let parts = b.kind === 'model' && !/\[/.test(code) ? code.split(/;\s*(?=\S)/) : [code];
+        let c2 = parts.map(eqSpace).join(';\n  ');
+        x = c2.trimEnd() + (comment ? ' ' + comment.trim() : '');
+        out = '  ' + x;
+      }
+    }
+    if (out !== s) { changes.push({ from: l.from, to: l.to, insert: out }); n++; }
+  }
+  if (!changes.length) return toast('Nothing to tidy.');
+  view.dispatch({ changes, userEvent: 'input.tidy' }); toast(`Tidied ${n} line${n === 1 ? '' : 's'}. Ctrl+Z undoes it.`);
+}
+function copyLatex() {
+  if (!cur) return;
+  const text = view.state.doc.toString(), sel = view.state.selection.main;
+  let model; try { model = parseMod(text); } catch (e) { return toast('Could not read the file: ' + e.message, 'err'); }
+  let src = sel.empty ? null : text.slice(sel.from, sel.to);
+  if (!src) { const l = view.state.doc.lineAt(sel.head); src = l.text; }
+  const p = makePrinter(model);
+  const rows = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(\/\/|%).*$/gm, '').split(';').map(x => x.replace(/^\s*\[[^\]]*\]/, '').trim()).filter(x => x && !x.startsWith('#') && !/^(model|end)\b/.test(x));
+  if (!rows.length) return toast('Select model equations (or put the cursor on one), then copy them as LaTeX.');
+  const out = [];
+  for (const r of rows) { try { let b = p.equation(r.replace(/\s+/g, ' ')); if (!b.includes('&=')) b += ' &= 0'; out.push('  ' + b); } catch { out.push('  % could not convert: ' + r); } }
+  const tex = out.length === 1 ? `\\begin{equation}\n${out[0].replace(' &=', ' =')}\n\\end{equation}` : `\\begin{align}\n${out.join(' \\\\\n')}\n\\end{align}`;
+  copyLatex.last = tex;
+  navigator.clipboard?.writeText(tex).then(() => toast(`Copied ${out.length} equation${out.length === 1 ? '' : 's'} as LaTeX.`), () => modal({ title: 'LaTeX', body: h('textarea', { style: { width: '100%', height: '30vh', font: '12px var(--mono)' } }, tex), buttons: [{ label: 'Close' }] }));
+}
+function checksOff() {
+  const all = [...offAll()], file = cur ? [...offFile(cur)] : [];
+  if (!all.length && !file.length) return toast('No checks are switched off.');
+  const row = (rule, scope) => h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', margin: '4px 0' } }, h('code', {}, rule), h('span', { class: 'muted' }, scope === 'all' ? 'all files' : 'this file'), h('span', { class: 'spacer', style: { flex: 1 } }),
+    h('button', { class: 'small', onClick: (e) => { const k = scope === 'all' ? 'off' : 'off:' + cur.key, s = new Set(prefs.get(k, [])); s.delete(rule); prefs.set(k, [...s]); e.target.closest('div').remove(); forceLinting(view); } }, 'Switch on'));
+  modal({ title: 'Checks switched off', body: h('div', {}, ...all.map(r => row(r, 'all')), ...file.map(r => row(r, 'file'))), buttons: [{ label: 'Close' }] });
+}
+function help() {
+  const keys = [['Ctrl+S', 'Save (into the MATLAB folder when linked)'], ['Ctrl+Shift+S', 'Save as'], ['Ctrl+O', 'Open a file'], ['Ctrl+Space', 'Suggestions'], ['Tab', 'Accept a suggestion'], ['Alt+N', 'Next problem'], ['F2', 'Rename the name under the cursor'], ['Ctrl+F / Ctrl+H', 'Find / replace'], ['Ctrl+G', 'Go to line'], ['Ctrl+/', 'Comment out lines (//)'], ['Ctrl+= / Ctrl+-', 'Bigger / smaller text'], ['Alt+W', 'Close the file']];
+  modal({ title: 'Dynare notepad', wide: true, body: h('div', { class: 'dp-help' },
+    h('p', {}, 'Colours: ', h('span', { class: 'cm-dy-endo' }, 'variables'), ', ', h('span', { class: 'cm-dy-exo' }, 'shocks'), ', ', h('span', { class: 'cm-dy-param' }, 'parameters'), ', ', h('span', { class: 'cm-dy-local' }, '# locals'), '. Leads and lags such as (+1) are drawn small. A name that keeps the plain colour is not declared.'),
+    h('p', {}, 'Underlines: red = Dynare would stop; orange = a slip (it may run, but probably not as meant); grey = a question. Hover for the reason and a fix. These are StochaTeX’s own checks; Dynare has the final word.'),
+    h('table', {}, keys.map(([k, d]) => h('tr', {}, h('td', {}, h('kbd', {}, k.replace(/Ctrl/g, MOD))), h('td', {}, d))))), buttons: [{ label: 'Close' }] });
+}
+$('openBtn').append(icon('files'), h('span', { class: 'lbl' }, 'Open'));
+$('openBtn').onclick = () => menu($('openBtn'), [
+  ...(folder.granted && folder.files.length ? [{ heading: folder.dir.name }, ...folder.files.slice(0, 30).map(f => ({ label: f.path, onClick: () => openFolderFile(f.path) })), '-'] : []),
+  { label: 'Open a file from the computer…', hint: `${MOD}+O`, onClick: openPicker },
+  { label: folder.dir ? (folder.granted ? 'Link another MATLAB folder…' : `Reconnect “${folder.dir.name}”`) : 'Link the MATLAB folder…', disabled: !window.showDirectoryPicker, onClick: () => (folder.dir && !folder.granted ? reconnect() : pickFolder()) },
+  { label: 'New file…', onClick: () => newFile(!!(folder.dir && folder.granted)) },
+]);
+$('saveBtn').onclick = save;
+$('moreBtn').append(icon('more'));
+$('moreBtn').onclick = () => menu($('moreBtn'), [
+  { label: 'Save as…', hint: `${MOD}+⇧+S`, onClick: saveAs, disabled: !cur }, { label: 'Download', onClick: () => cur && download(new Blob([view.state.doc.toString()], { type: 'text/plain' }), cur.name), disabled: !cur },
+  '-', { label: 'Tidy the layout', title: 'Indent blocks, one equation per line, spaces around =', onClick: tidy, disabled: !cur },
+  { label: 'Copy as LaTeX', title: 'The selected equations (or the one at the cursor), for the paper', onClick: copyLatex, disabled: !cur },
+  { label: 'Rename a name…', hint: 'F2', onClick: renameSymbol, disabled: !cur }, { label: 'Go to line…', hint: `${MOD}+G`, onClick: goToLine, disabled: !cur },
+  '-', { label: (prefs.get('wrap', false) ? '✓ ' : '') + 'Wrap long lines', onClick: () => { const w = !prefs.get('wrap', false); prefs.set('wrap', w); view.dispatch({ effects: wrapC.reconfigure(w ? EditorView.lineWrapping : []) }); } },
+  { label: (prefs.get('numbers', true) ? '✓ ' : '') + 'Line numbers', onClick: () => { const w = !prefs.get('numbers', true); prefs.set('numbers', w); view.dispatch({ effects: numC.reconfigure(w ? lineNumbers() : []) }); } },
+  { label: 'Bigger text', hint: `${MOD}+=`, onClick: () => fontSize(1) }, { label: 'Smaller text', hint: `${MOD}+-`, onClick: () => fontSize(-1) },
+  { label: 'Checks switched off…', onClick: checksOff },
+  '-', { label: 'Keys and colours', onClick: help }, { label: 'Open StochaTeX', onClick: () => window.open('../', 'stochatex') },
+]);
+
+// ---- start: the folder, the tabs and the unsaved text from last time; a file asked for in the address -------------------
+(async function start() {
+  drawFolder(); drawWelcome();
+  const dir = await kv.get('folder');
+  if (dir) { folder.dir = dir; folder.granted = await permission(dir, false); if (folder.granted) await listFolder(); drawFolder(); drawWelcome(); }
+  const saved = (await kv.get('tabs')) || [];
+  for (const s of saved) {
+    const draft = await kv.get('draft:' + s.key);
+    try {
+      if (s.kind === 'folder') {
+        if (!folder.granted) { if (draft) addTab({ ...s, handle: null, saved: draft.saved, waiting: true }, draft.text); continue; }
+        const f = folder.files.find(x => x.path === s.path); if (!f) { if (draft) addTab({ ...s, kind: 'new', saved: '' }, draft.text); continue; }
+        const file = await f.handle.getFile(), disk = await file.text();
+        addTab({ ...s, handle: f.handle, mtime: file.lastModified, saved: disk }, draft && draft.text !== disk ? draft.text : disk);
+      } else if (s.kind === 'file') {
+        const hd = await kv.get('handle:' + s.key); let disk = draft?.saved ?? '', mtime = 0, ok = false;
+        if (hd && await permission(hd, false).catch(() => false)) { try { const file = await hd.getFile(); disk = await file.text(); mtime = file.lastModified; ok = true; } catch {} }
+        if (ok || draft) addTab({ ...s, handle: ok ? hd : null, mtime, saved: disk }, draft?.text ?? disk);
+      } else if (s.kind === 'project') {
+        if (draft) addTab({ ...s, saved: draft.saved }, draft.text);
+        else { try { const r = await bridge.read(s.pid, s.ppath); addTab({ ...s, saved: r.text }, r.text); } catch {} }
+      } else if (draft) addTab({ ...s, saved: draft.saved ?? '' }, draft.text);
+    } catch (e) { console.warn('could not reopen', s.path, e); }
+  }
+  // a folder tab restored before the folder was reconnected: fill it in when it is
+  const q = new URLSearchParams(location.search);
+  if (q.get('project') && q.get('file')) { await openProjectFile(q.get('project'), q.get('file'), q.get('name')); window.history.replaceState(null, '', location.pathname); }
+  else { const a = tabs.find(x => x.key === prefs.get('active')); if (a) switchTo(a); }
+  drawWelcome();
+  window.__dynpad = { view, tabs: () => tabs, cur: () => cur, folder, result: () => cur?.result, lint: lintMod, linkFolder, openFolderFile, save, tidy, copyLatex, refresh: async () => { for (const tb of [...tabs]) await refreshTab(tb); }, open: (name, text) => addTab({ key: 'new:' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), kind: 'new', name, path: name, saved: '' }, text) };
+  document.body.classList.add('ready');
+})();

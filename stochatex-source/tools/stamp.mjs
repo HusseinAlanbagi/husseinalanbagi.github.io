@@ -12,7 +12,7 @@ const stampAttr = (html, attr, file, v) => html.replace(new RegExp(`${attr}="${f
 const all = [];
 const walk = (d) => { for (const n of fs.readdirSync(path.join(dir, d))) { const r = path.posix.join(d, n); if (fs.statSync(path.join(dir, r)).isDirectory()) walk(r); else if (/\.js$/.test(n)) all.push(r); } };
 walk('modules');
-const files = { 'app.css': hash('app.css'), 'core.js': hash('core.js'), 'pdfwin.js': hash('pdfwin.js'), 'engine-worker.js': hash('engine-worker.js'), 'equation/brackets.js': hash('equation/brackets.js'), 'equation/index.html': hash('equation/index.html') };
+const files = { 'dynare/notepad.js': hash('dynare/notepad.js'), 'dynare/notepad.css': hash('dynare/notepad.css'), 'app.css': hash('app.css'), 'core.js': hash('core.js'), 'pdfwin.js': hash('pdfwin.js'), 'engine-worker.js': hash('engine-worker.js'), 'equation/brackets.js': hash('equation/brackets.js'), 'equation/index.html': hash('equation/index.html') };
 for (const f of all) files[f] = hash(f);
 const appV = crypto.createHash('sha256').update(JSON.stringify(files)).digest('hex').slice(0, 10);
 // index.html
@@ -30,5 +30,9 @@ fs.writeFileSync(path.join(dir, 'pdf.html'), stampAttr(stampAttr(pdf, 'href', 'a
 // equation editor page
 let eq = fs.readFileSync(path.join(dir, 'equation/index.html'), 'utf8');
 fs.writeFileSync(path.join(dir, 'equation/index.html'), stampAttr(eq, 'src', 'brackets.js', files['equation/brackets.js']));
+// Dynare notepad page
+let dn = fs.readFileSync(path.join(dir, 'dynare/index.html'), 'utf8');
+dn = stampAttr(stampAttr(stampAttr(dn, 'href', '../app.css', files['app.css']), 'href', 'notepad.css', files['dynare/notepad.css']), 'src', 'notepad.js', files['dynare/notepad.js']);
+fs.writeFileSync(path.join(dir, 'dynare/index.html'), dn);
 fs.writeFileSync(path.join(dir, 'version.json'), JSON.stringify({ v: appV, files }, null, 1) + '\n');
 console.log('stamped', dir, 'version', appV, '-', all.length, 'module files');

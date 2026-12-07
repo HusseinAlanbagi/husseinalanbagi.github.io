@@ -1,0 +1,127 @@
+// Round 14: the Dynare notepad in the browser.  node serve.mjs & ; node t_r14mod.mjs
+// The page, colours, checks with fixes, autocomplete, the theme; and the link with StochaTeX (rail icon,
+// file menu, a project's .mod file opened, edited and saved back through the StochaTeX tab).
+import { open } from './t_app.mjs';
+import { RBC } from './t_r14models.mjs';
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+let fails = 0; const ok = (c, m) => { console.log((c ? '  ok   ' : '  FAIL ') + m); if (!c) fails++; };
+const { b, p, errs } = await open({ path: 'dynare/' });
+p.on('dialog', d => d.accept());
+await p.waitForSelector('body.ready', { timeout: 30000 });
+ok(await p.$('.dp-welcome'), 'with no file open, the welcome offers the MATLAB folder, a file, a new file');
+
+// 1. a good model: no red, colours by type, leads and lags drawn small
+await p.evaluate((t) => window.__dynpad.open('rbc.mod', t), RBC); await sleep(1200);
+ok((await p.$$('.cm-lintRange-error')).length === 0, 'the RBC model: no red underline');
+ok((await p.$$eval('.cm-dy-endo', e => e.map(x => x.textContent))).includes('c'), 'variables are coloured');
+ok((await p.$$eval('.cm-dy-param', e => e.map(x => x.textContent))).includes('alpha'), 'parameters are coloured');
+ok((await p.$$eval('.cm-dy-exo', e => e.map(x => x.textContent))).includes('e'), 'shocks are coloured');
+ok((await p.$$eval('.cm-dy-lag', e => e.map(x => x.textContent))).includes('(+1)'), 'leads and lags are drawn as small marks');
+ok(/6 equations · 6 variables/.test(await p.$eval('#counts', e => e.textContent)), 'the status bar counts equations and variables: ' + await p.$eval('#counts', e => e.textContent));
+await p.screenshot({ path: '/tmp/r14_good.png' });
+
+// 2. the user's three mistakes
+const BAD = 'var Y C CH K; varexo E; parameters ALPHA BETTA;\nALPHA = 0.3; BETTA = 0.99;\nmodel;\n  Y = ALPHA(1-K) + C\n  C = BETTA*C(+1) + Ch;\n  CH = Alpha*Y;\n  K = (1-ALPHA)(K(-1)) + E;\nend;\nshocks;\n  var E; stderr 0.01;\nend;\nstoch_simul(order=1) Y C\n';
+await p.evaluate((t) => window.__dynpad.open('slips.mod', t), BAD); await sleep(1200);
+const titles = await p.$$eval('.dp-problems .p-row .t', e => e.map(x => x.textContent));
+ok(titles.some(t => /Missing \* before the bracket: ALPHA\*/.test(t)), 'x( for x*(: ' + titles.filter(t => /\*/.test(t)).join(' | '));
+ok(titles.some(t => /Ch is not declared\. Did you mean CH\?/.test(t)), 'Ch → did you mean CH?');
+ok(titles.some(t => /Alpha is not declared\. Did you mean ALPHA\?/.test(t)), 'Alpha → did you mean ALPHA?');
+ok(titles.filter(t => /Missing ;/.test(t)).length === 2, 'two missing ; (after an equation, at the end of the file)');
+await p.screenshot({ path: '/tmp/r14_bad.png' });
+// the hover card, with its fixes
+const pos = await p.evaluate(() => { const v = window.__dynpad.view; const i = v.state.doc.toString().indexOf('Ch;'); const c = v.coordsAtPos(i + 1); return { x: c.left, y: (c.top + c.bottom) / 2 }; });
+await p.mouse.move(pos.x, pos.y); await sleep(900);
+const card = await p.evaluate(() => document.querySelector('.cm-tooltip-lint')?.textContent || '');
+ok(/Did you mean CH/.test(card) && /Change to CH/.test(card) && /StochaTeX check/.test(card), 'hovering shows the reason and the fix: ' + card.slice(0, 120));
+await p.screenshot({ path: '/tmp/r14_hover.png' });
+await p.evaluate(() => [...document.querySelectorAll('.cm-tooltip-lint .cm-diagnosticAction')].find(b => /^Change to CH$/.test(b.textContent))?.click()); await sleep(900);
+ok(!(await p.evaluate(() => window.__dynpad.view.state.doc.toString())).includes('+ Ch;'), 'the fix changed Ch to CH');
+// fix all of a kind
+const clickBar = (re) => p.evaluate((re) => { const b = [...document.querySelectorAll('.dp-problems .p-bar button')].find(x => new RegExp(re).test(x.textContent)); b?.click(); return !!b; }, re);
+ok(await clickBar('Add all missing ;'), 'the problems bar offers "Add all missing ;"'); await sleep(900);
+ok(await clickBar('Insert all missing \\*'), 'the problems bar offers "Insert all missing *"'); await sleep(900);
+const left = await p.$$eval('.dp-problems .p-row', e => e.map(x => x.textContent));
+ok(left.filter(t => /Missing/.test(t)).length === 0, 'after the two buttons no missing ; or * is left: ' + left.join(' | '));
+ok(await p.evaluate(() => window.__dynpad.view.state.doc.toString().includes('ALPHA*(1-K)')), 'ALPHA(1-K) became ALPHA*(1-K)');
+await p.keyboard.down('Control'); await p.keyboard.press('z'); await p.keyboard.up('Control'); await sleep(500);
+ok(await p.evaluate(() => window.__dynpad.view.state.doc.toString().includes('ALPHA(1-K)')), 'Ctrl+Z undoes "Insert all missing *" in one step');
+
+// 3. autocomplete: capitals are ignored when matching, the declared spelling is written
+await p.evaluate(() => { const v = window.__dynpad.view, t = v.state.doc.toString(), at = t.indexOf('end;\nshocks'); v.dispatch({ changes: { from: at, insert: '  K = ;\n' }, selection: { anchor: at + 6 } }); v.focus(); });
+await p.keyboard.type('ch'); await sleep(700);
+const opts = await p.$$eval('.cm-tooltip-autocomplete li', e => e.map(x => x.textContent));
+ok(opts.some(o => /^CH/.test(o.replace(/^\W+/, ''))), 'typing "ch" offers CH: ' + opts.slice(0, 5).join(', '));
+await p.keyboard.press('Enter'); await sleep(300);
+ok(await p.evaluate(() => /K = CH;/.test(window.__dynpad.view.state.doc.toString())), 'Enter writes CH with its capitals');
+// command options
+await p.evaluate(() => { const v = window.__dynpad.view; v.dispatch({ changes: { from: v.state.doc.length, insert: '\nstoch_simul(order=1, ' }, selection: { anchor: v.state.doc.length + 22 } }); v.focus(); });
+await p.keyboard.type('ir'); await sleep(700);
+const o2 = await p.$$eval('.cm-tooltip-autocomplete li', e => e.map(x => x.textContent));
+ok(o2.some(o => /irf/.test(o)), 'inside stoch_simul( … ) the options are offered: ' + o2.slice(0, 4).join(', '));
+await p.screenshot({ path: '/tmp/r14_complete.png' });
+await p.keyboard.press('Escape');
+
+
+// 3b. tidy and copy as LaTeX
+await p.evaluate(() => window.__dynpad.open('messy.mod', 'var y c; varexo e; parameters a;\na=1;\nmodel;\ny=a*c+e;   c=y(-1);\nend;\n')); await sleep(800);
+await p.evaluate(() => window.__dynpad.tidy()); await sleep(300);
+ok(await p.evaluate(() => window.__dynpad.view.state.doc.toString()) === 'var y c; varexo e; parameters a;\na=1;\nmodel;\n  y = a*c+e;\n  c = y(-1);\nend;\n', 'Tidy: indent, one equation per line, spaces around =: ' + JSON.stringify(await p.evaluate(() => window.__dynpad.view.state.doc.toString())));
+await p.evaluate(() => { const v = window.__dynpad.view, t = v.state.doc.toString(); v.dispatch({ selection: { anchor: t.indexOf('y = a'), head: t.indexOf('end;') } }); window.__dynpad.copyLatex(); }); await sleep(300);
+const tex = await p.evaluate(() => window.__dynpad.copyLatex.last);
+ok(/\\begin\{align\}/.test(tex) && /c_\{t\} &= y_\{t-1\}/.test(tex), 'Copy as LaTeX: ' + JSON.stringify(tex));
+
+// 3c. a MATLAB folder (the browser's own storage stands in for a real folder here)
+await p.evaluate(async () => {
+  const root = await navigator.storage.getDirectory(); const dir = await root.getDirectoryHandle('matlab', { create: true });
+  const put = async (n, t) => { const f = await dir.getFileHandle(n, { create: true }); const w = await f.createWritable(); await w.write(t); await w.close(); };
+  await put('model.mod', 'var y; varexo e;\n@#include "params.inc"\nmodel;\ny = rho*y(-1) + e;\nend;\nshocks; var e; stderr 0.01; end;\nstoch_simul(order=1) y;\n');
+  await put('params.inc', 'parameters rho;\nrho = 0.9;\n');
+  const out = await dir.getDirectoryHandle('model', { create: true }); await out.getFileHandle('junk.mod', { create: true });   // Dynare's output folder: hidden
+  await window.__dynpad.linkFolder(dir);
+}); await sleep(1200);
+ok(await p.evaluate(() => window.__dynpad.folder.files.map(f => f.path).join(',')) === 'model.mod,params.inc', 'the folder lists its .mod and .inc files, not Dynare’s output folder');
+await p.evaluate(() => window.__dynpad.openFolderFile('model.mod')); await sleep(1200);
+ok((await p.$$('.cm-lintRange-error')).length === 0, '@#include "params.inc" is read from the folder: rho is known, no error');
+await p.evaluate(() => { const v = window.__dynpad.view; v.dispatch({ changes: { from: 0, insert: '// edited\n' } }); }); await sleep(200);
+ok(/Not saved/.test(await p.$eval('#saveState', e => e.textContent)), 'an edit shows Not saved');
+await p.keyboard.down('Control'); await p.keyboard.press('s'); await p.keyboard.up('Control'); await sleep(800);
+const disk = await p.evaluate(async () => { const d = await (await navigator.storage.getDirectory()).getDirectoryHandle('matlab'); return (await (await d.getFileHandle('model.mod')).getFile()).text(); });
+ok(disk.startsWith('// edited\n'), 'Ctrl+S writes the file in the folder');
+ok(/Saved in/.test(await p.$eval('#saveState', e => e.textContent)), 'and says Saved: ' + await p.$eval('#saveState', e => e.textContent));
+await sleep(1100);
+await p.evaluate(async () => { const d = await (await navigator.storage.getDirectory()).getDirectoryHandle('matlab'); const w = await (await d.getFileHandle('model.mod')).createWritable(); await w.write('// changed in MATLAB\nvar y; varexo e;\n@#include "params.inc"\nmodel;\ny = rho*y(-1) + e;\nend;\n'); await w.close(); await window.__dynpad.refresh(); }); await sleep(500);
+ok(await p.evaluate(() => window.__dynpad.view.state.doc.toString().startsWith('// changed in MATLAB')), 'a file changed outside is loaded again when the window comes back');
+await p.screenshot({ path: '/tmp/r14_folder.png' });
+
+// 4. dark theme, from StochaTeX's Appearance setting
+await p.evaluate(() => localStorage.setItem('tb:m:dark-mode:theme', '"dark"')); await p.reload(); await p.waitForSelector('body.ready');
+ok(await p.evaluate(() => document.documentElement.dataset.theme) === 'dark', 'the theme follows StochaTeX (dark)');
+ok((await p.$$('.dp-tab')).length >= 1, 'unsaved files come back after a reload: ' + (await p.$$eval('.dp-tab', e => e.map(x => x.textContent).join(', '))));
+await p.screenshot({ path: '/tmp/r14_dark.png' });
+await p.evaluate(() => localStorage.removeItem('tb:m:dark-mode:theme'));
+
+// 5. StochaTeX: rail icon, command, file menu, a project .mod file opened and saved through the StochaTeX tab
+const app = await b.newPage(); app.on('pageerror', e => errs.push('APP ' + e.message));
+await app.goto('http://localhost:' + (process.env.PORT || 8123) + '/index.html'); await app.waitForSelector('body.ready', { timeout: 30000 }); await sleep(1500);
+ok(await app.$('.rail-btn.quick[aria-label^="Dynare notepad"]'), 'StochaTeX has the notepad icon on the rail');
+await app.evaluate(() => window.texbench.app.project.write('model.mod', 'var y; varexo e;\nmodel;\ny = e;\nend;\n'));
+await sleep(500);
+const fileBtn = await app.evaluateHandle(() => [...document.querySelectorAll('.tree-file')].find(x => x.title === 'model.mod')?.querySelector('button.more'));
+await fileBtn.click(); await sleep(300);
+ok(await app.evaluate(() => [...document.querySelectorAll('.menu button')].some(x => x.textContent === 'Open in the Dynare notepad')), 'the file menu of a .mod file has "Open in the Dynare notepad"');
+const target = new Promise(res => b.once('targetcreated', res));
+await app.evaluate(() => [...document.querySelectorAll('.menu button')].find(x => x.textContent === 'Open in the Dynare notepad').click());
+const np = await (await target).page(); np.on('pageerror', e => errs.push('NP ' + e.message)); np.on('console', m => { if (m.type() === 'error') errs.push('NPC ' + m.text()); });
+await sleep(3000); console.log('notepad url:', np.url(), errs.slice(-3));
+await np.waitForSelector('body.ready', { timeout: 30000 }); await sleep(1500);
+ok(await np.evaluate(() => window.__dynpad.cur()?.kind === 'project' && window.__dynpad.view.state.doc.toString().includes('y = e;')), 'the notepad opened model.mod from the project');
+await np.evaluate(() => { const v = window.__dynpad.view; v.dispatch({ changes: { from: v.state.doc.toString().indexOf('y = e;'), to: v.state.doc.toString().indexOf('y = e;') + 6, insert: 'y = 0.9*y(-1) + e;' } }); });
+await np.click('#saveBtn'); await sleep(800);
+ok(await app.evaluate(() => window.texbench.app.project.read('model.mod').includes('0.9*y(-1)')), 'Save wrote it back into the StochaTeX project');
+ok(/Saved in the StochaTeX project/.test(await np.$eval('#saveState', e => e.textContent)), 'the notepad says where it saved: ' + await np.$eval('#saveState', e => e.textContent));
+
+ok(errs.filter(e => !/404 .*favicon|apple-touch/.test(e)).length === 0, 'no page errors: ' + errs.slice(0, 5).join(' | '));
+await b.close();
+console.log(fails ? `${fails} failed` : 'all passed');
+process.exit(fails ? 1 : 0);
