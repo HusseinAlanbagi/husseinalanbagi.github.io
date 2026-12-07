@@ -562,7 +562,7 @@ export function lintMod(source, { readFile, off = new Set() } = {}) {
   for (const u of uses) {
     const sy = syms.get(u.name), loc = locals.has(u.name);
     usedAnywhere.add(u.name);
-    if (u.where === 'model') { const r = inModel.get(u.name) || { lags: new Set(), toks: [] }; r.lags.add(u.lag); r.toks.push(u.tok); inModel.set(u.name, r); }
+    if (u.where === 'model') { const r = inModel.get(u.name) || { lags: new Set(), toks: [], stmts: new Set() }; r.lags.add(u.lag); r.toks.push(u.tok); if (u.stmt) r.stmts.add(u.stmt); inModel.set(u.name, r); }
     if (!sy && !loc) {
       if (u.where === 'ssm' && ssm.temps.has(u.name)) continue;
       if (u.where === 'calib' || u.where === 'shocks' || u.where === 'initval') {
@@ -677,24 +677,155 @@ export function lintMod(source, { readFile, off = new Set() } = {}) {
     out.push({ ...dd, from: m.from, to: m.to, fixes, anchor: dd.anchor != null ? (macro.inc[dd.anchor] ? m.to : macro.map[Math.min(dd.anchor, macro.map.length - 1)]) : undefined });
   }
   for (const e of macro.errors) if (!off.has(e.rule)) out.push({ severity: 'error', fixes: [], ...e });
+
+  // ---- descriptions and numbers -----------------------------------------------------------------------------
+  // "C   // consumption   1": the comment on the line of a declared name (alone on its line) is its description,
+  // and a whole number at its end is the user's own number. The notepad counts each kind itself, in the order of
+  // declaration (Dynare's own order), and says when a typed number does not match.
+  const lineOfPos = (pos) => { const a = source.lastIndexOf('\n', pos - 1) + 1; let b = source.indexOf('\n', pos); if (b < 0) b = source.length; return { from: a, to: b, text: source.slice(a, b) }; };
+  const commentIn = (ln, after = 0) => {   // a // or % comment on the line, outside quotes
+    const t = ln.text; let q = null;
+    for (let i = after; i < t.length; i++) {
+      const c = t[i];
+      if (q) { if (c === q) q = null; continue; }
+      if (c === "'" || c === '"') { q = c; continue; }
+      if (c === '%' || (c === '/' && t[i + 1] === '/')) {
+        let k = i + (c === '%' ? 1 : 2); while (t[k] === '/' || t[k] === '%') k++;
+        const raw = t.slice(k), body = raw.trim(), lead = k + (raw.length - raw.trimStart().length);
+        const m = /^(.*?)[\s\t]+(\d+)\s*$/.exec(body) || /^()(\d+)\s*$/.exec(body);
+        const desc = (m ? m[1] : body).trim();
+        const numAt = m ? lead + body.lastIndexOf(m[2]) : -1;
+        return { from: ln.from + i, to: ln.to, markTo: ln.from + k, desc: desc || null, descFrom: ln.from + lead, descTo: ln.from + lead + desc.length, num: m ? +m[2] : null, numFrom: m ? ln.from + numAt : -1, numTo: m ? ln.from + numAt + m[2].length : -1 };
+      }
+    }
+    return null;
+  };
+  const KIND_WORD = { endo: 'variable', exo: 'shock', exo_det: 'deterministic shock', param: 'parameter', trend: 'trend', local: '# local' };
+  const counters = {}, totals = {};
+  for (const [, v] of syms) totals[v.type] = (totals[v.type] || 0) + 1;
+  const declLines = new Map();     // line start -> declared names on it
+  for (const [n, v] of syms) { const m = mapBack(macro, v.decl.from, v.decl.to); if (!m) continue; const ln = lineOfPos(m.from); const l = declLines.get(ln.from) || []; l.push(n); declLines.set(ln.from, l); }
+  const symbols = new Map(), labels = [], mismatched = [];
+  for (const [n, v] of syms) {
+    const m = mapBack(macro, v.decl.from, v.decl.to);
+    counters[v.type] = (counters[v.type] || 0) + 1;
+    const number = counters[v.type];
+    const info = { type: v.type, tex: v.tex, longName: v.longName, decl: m, number, of: totals[v.type], kindWord: KIND_WORD[v.type] || v.type, desc: v.longName || null, eqs: inModel.get(n)?.stmts.size || 0 };
+    if (m) {
+      const ln = lineOfPos(m.from), alone = (declLines.get(ln.from) || []).length === 1;
+      if (alone) {
+        const c = commentIn(ln, m.to - ln.from);
+        if (c) { info.comment = c; if (!info.desc) info.desc = c.desc; if (c.num != null && c.num !== number) mismatched.push({ n, c, number }); }
+        labels.push({ at: ln.to, text: `${info.kindWord} ${number}`, bad: !!(c && c.num != null && c.num !== number), comment: c, name: n });
+      }
+    }
+    symbols.set(n, info);
+  }
+  for (const [n, t] of locals) { const m = mapBack(macro, t.from, t.to); symbols.set(n, { type: 'local', decl: m, kindWord: '# local', eqs: inModel.get(n)?.stmts.size || 0 }); }
+  if (mismatched.length && !off.has('desc.number')) {
+    const all = mismatched.map(x => ({ from: x.c.numFrom, to: x.c.numTo, insert: String(x.number) }));
+    for (const x of mismatched) out.push({ from: x.c.numFrom, to: x.c.numTo, severity: 'info', rule: 'desc.number', title: `${x.n} is ${KIND_WORD[syms.get(x.n).type]} ${x.number}, not ${x.c.num}`,
+      message: `The comment numbers ${x.n} as ${x.c.num}, but it is ${KIND_WORD[syms.get(x.n).type]} number ${x.number} in the order of the declarations (Dynare's order).`,
+      fixes: [{ label: `Change to ${x.number}`, changes: [{ from: x.c.numFrom, to: x.c.numTo, insert: String(x.number) }] }, ...(all.length > 1 ? [{ label: `Renumber all ${all.length}`, changes: all, all: true }] : [])], group: 'renumber' });
+  }
+  // equations: numbered in the model block's order (as in Dynare's messages, e.g. resid), with their name
+  const eqInfo = [];
+  { let k = 0; const byFrom = new Map();
+    for (const e of equations) {
+      if (e.block !== 'model') continue; k++;
+      const m = mapBack(macro, e.from, e.to); if (!m) continue;
+      const g = byFrom.get(m.from); if (g) { g.last = k; continue; }   // the same line, repeated by an @#for loop
+      const first = lineOfPos(m.from), last = lineOfPos(Math.max(m.from, m.to - 1));
+      let desc = e.name || null, descFrom = 'tag';
+      if (!desc) { const tail = commentIn(last); if (tail && tail.desc) { desc = tail.desc; descFrom = 'comment'; } }
+      if (!desc && first.from > 0) { const above = lineOfPos(first.from - 1); const c = /^\s*(\/\/|%)/.test(above.text) ? commentIn(above) : null; if (c && c.desc) { desc = c.desc.replace(/^[-=*#\s]+|[-=*#\s]+$/g, ''); descFrom = 'above'; } }
+      const item = { n: k, last: k, from: m.from, to: m.to, lineEnd: last.to, desc, descFrom };
+      byFrom.set(m.from, item); eqInfo.push(item);
+    }
+  }
   out.sort((a, b) => a.from - b.from || (a.severity === 'error' ? -1 : 1));
 
-  // for the notepad: symbols, lead/lag marks, blocks, outline
-  const symbols = new Map();
-  for (const [n, v] of syms) { const m = mapBack(macro, v.decl.from, v.decl.to); symbols.set(n, { type: v.type, tex: v.tex, longName: v.longName, decl: m }); }
-  for (const [n, t] of locals) { const m = mapBack(macro, t.from, t.to); symbols.set(n, { type: 'local', decl: m }); }
+  // ---- sections: the file as blocks (cards) ----------------------------------------------------------------------
+  // Each Dynare block is a card; declarations, parameter values and commands between blocks are grouped in cards of
+  // their own. Comment lines right above a card (no blank line between) belong to it, and the last one is its title.
+  const sections = [];
+  { let curSec = null;
+    const push = (kind, name, fromT, toT) => {
+      const a = mapBack(macro, fromT.from, fromT.to), b = mapBack(macro, toT.from, toT.to);
+      if (!a || !b) return;
+      const from = lineOfPos(a.from).from, to = lineOfPos(Math.max(a.from, b.to - 1)).to;
+      const prev = sections[sections.length - 1];
+      if (prev && (from <= prev.to || (prev.kind === kind && kind !== 'block' && !source.slice(prev.to, from).split('\n').slice(1, -1).some(l => /\S/.test(l) && !/^\s*(\/\/|%)/.test(l))))) { prev.to = Math.max(prev.to, to); return; }
+      sections.push({ kind, name, from, to });
+    };
+    for (const s of stmts) {
+      const ts = s.toks, h = ts[0], endT = s.end || ts[ts.length - 1];
+      if (s.empty || !h) continue;
+      if (s.intrudes && curSec) { sections.push(curSec); curSec = null; }
+      if (s.opens) { const a = mapBack(macro, h.from, h.to); if (a) curSec = { kind: 'block', name: s.opens, from: lineOfPos(a.from).from, to: lineOfPos(a.from).to }; continue; }
+      if (curSec && s.block) { const b = mapBack(macro, endT.from, endT.to); if (b) curSec.to = Math.max(curSec.to, lineOfPos(Math.max(b.from, b.to - 1)).to); if (s.closes) { sections.push(curSec); curSec = null; } continue; }
+      if (s.block) continue;
+      const kind = h.t === 'id' && DECLS[h.v] ? 'decl' : h.t === 'id' && isOp(ts[1], '=') ? 'calib' : 'cmd';
+      push(kind, null, h, endT);
+    }
+    if (curSec) { curSec.to = source.length; sections.push(curSec); }
+  }
+  sections.sort((a, b) => a.from - b.from);
+  for (let i = 0; i < sections.length; i++) {
+    const sec = sections[i], prevTo = i ? sections[i - 1].to : -1;
+    // comment lines just above
+    let from = sec.from, title = null;
+    while (from > 0) {
+      const ln = lineOfPos(from - 1);
+      if (ln.from <= prevTo || !/^\s*(\/\/|%)/.test(ln.text)) break;
+      if (!title) { const t = ln.text.replace(/^\s*(\/\/+|%+)/, '').replace(/^[\s\-=*#~_]+|[\s\-=*#~_]+$/g, ''); if (t) title = t; }
+      from = ln.from;
+    }
+    sec.from = from; sec.title = title;
+    sec.label = sec.kind === 'block' ? sec.name : sec.kind === 'decl' ? 'Declarations' : sec.kind === 'calib' ? 'Parameter values' : 'Commands';
+    const inside = (p) => p >= sec.from && p <= sec.to;
+    const ds = out.filter(d => inside(d.from) && d.rule !== 'desc.number');
+    sec.errors = ds.filter(d => d.severity === 'error').length; sec.warnings = ds.filter(d => d.severity === 'warning').length;
+    const plu = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+    const declaredIn = (type) => [...symbols.values()].filter(v => v.type === type && v.decl && inside(v.decl.from)).length;
+    let summary = '', ok = null;
+    if (sec.kind === 'decl') summary = [declaredIn('endo') && plu(declaredIn('endo'), 'variable'), declaredIn('exo') && plu(declaredIn('exo'), 'shock'), declaredIn('param') && plu(declaredIn('param'), 'parameter')].filter(Boolean).join(' · ');
+    else if (sec.kind === 'calib') { const missing = params.filter(p => !assignedParams.has(p) && (inModel.has(p) || usedAnywhere.has(p))).length; summary = missing ? `${plu(missing, 'parameter')} without a value` : `every parameter has a value`; ok = !missing; }
+    else if (sec.kind === 'cmd') { const names = []; for (const s of stmts) { const h = s.toks[0]; if (!s.block && h && COMMANDS[h.v] && !isOp(s.toks[1], '=')) { const a = mapBack(macro, h.from, h.to); if (a && inside(a.from) && !names.includes(h.v)) names.push(h.v); } } summary = names.slice(0, 5).join(' · ') + (names.length > 5 ? ' …' : ''); }
+    else if (sec.name === 'model') { const n = eqInfo.filter(e => inside(e.from)).reduce((a, e) => a + (e.last - e.n + 1), 0); summary = `${plu(n, 'equation')} · ${plu(endo.length, 'variable')} in var`; ok = sections.filter(x => x.name === 'model').length > 1 ? null : nEq === endo.length; }
+    else if (sec.name === 'steady_state_model') { summary = `sets ${ssm.assigned.size} of ${plu(endo.length, 'variable')}`; ok = ssm.assigned.size === endo.length; }
+    else if (sec.name === 'shocks') { const used = exo.filter(x => inModel.has(x)); const set = used.filter(x => shockVar.has(x)); summary = used.length ? `${set.length} of ${plu(used.length, 'shock')} with a variance` : ''; ok = used.length ? set.length === used.length || detShocks : null; }
+    else if (sec.name === 'initval' || sec.name === 'endval') summary = `${plu(initval.assigned.size, 'value')}`;
+    else if (/^estimated_params/.test(sec.name)) { let n = 0; for (const s of stmts) if (s.block === sec.name && s.toks.length && !s.closes) n++; summary = `${plu(n, 'row')}`; }
+    sec.summary = summary; sec.ok = ok;
+  }
+
   const lags = [];
   for (const u of uses) if (u.lagFrom != null && !u.macro) { const m = mapBack(macro, u.lagFrom, u.lagTo); if (m) lags.push({ ...m, lag: u.lag }); }
   const mapList = (l) => l.map(x => ({ ...x, ...(mapBack(macro, x.from, x.to ?? x.from + 1) || { from: -1, to: -1 }) })).filter(x => x.from >= 0)
     .map(x => { if (!x.eq || x.label) return x; const e = source.indexOf('\n', x.from); const line = source.slice(x.from, e < 0 ? source.length : e).trim(); return { ...x, label: line.length > 48 ? line.slice(0, 46) + '…' : line }; });
+  const outl = mapList(outline).map(o => { if (!o.eq) return o; const e = eqInfo.find(x => x.from === o.from); return e ? { ...o, label: `${e.n}${e.last > e.n ? '–' + e.last : ''}. ${e.desc || o.label}` } : o; });
   return {
-    diagnostics: out, symbols, lags, blocks: mapList(blocks), outline: mapList(outline), macro,
+    diagnostics: out, symbols, lags, blocks: mapList(blocks), outline: outl, macro, labels, equations: eqInfo, sections,
     stats: { equations: nEq, endogenous: endo.length, shocks: exo.length, parameters: params.length },
   };
 }
 
-// The blocks and statements of a file, for autocomplete: which block the cursor is in, and whether it is at
-// the start of a statement. Works on the text as written (no macro expansion), so it is cheap.
+// Dynare's own labels: "C // consumption 1" -> "C (long_name='consumption')". Returns the changes.
+export function commentsToLongNames(source, result) {
+  const changes = [];
+  for (const [n, v] of result.symbols) {
+    if (!v.comment || !v.comment.desc || v.longName || !v.decl) continue;
+    const esc = v.comment.desc.replace(/'/g, "''");
+    changes.push({ from: v.decl.to, to: v.decl.to, insert: ` (long_name='${esc}')` });
+    // the comment keeps only the number, if it had one
+    const keep = v.comment.num != null ? `// ${v.comment.num}` : '';
+    let from = v.comment.from; while (from > 0 && /[ \t]/.test(source[from - 1])) from--;
+    changes.push({ from: keep ? v.comment.from : from, to: v.comment.to, insert: keep });
+  }
+  return changes;
+}
+
 export function contextAt(text, pos) {
   const toks = tokenize(text.slice(0, pos));
   const { stmts } = splitStatements(toks);

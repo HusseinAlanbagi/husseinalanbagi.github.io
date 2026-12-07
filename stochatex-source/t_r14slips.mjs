@@ -184,5 +184,58 @@ test('autocomplete context: which block, start of a statement', () => {
   const u = 'var y; varexo e;\nmodel;\ny = e;\nend;\nsto'; const c = L.contextAt(u, u.length); assert.equal(c.block, null); assert.equal(c.atStart, true);
 });
 
+console.log('descriptions, numbers and blocks');
+const DESC = `// Small model
+var
+C           // consumption									1
+Y           // output									2
+K           % capital stock 4
+;
+varexo E;   // technology shock
+parameters ALPHA BETTA;
+
+// ---- Calibration ----
+ALPHA = 0.3;
+BETTA = 0.99;
+
+model;
+  // Euler equation
+  C = BETTA*C(+1);
+  Y = ALPHA*K(-1) + E; // production
+  [name='Capital'] K = Y - C;
+end;
+
+shocks; var E; stderr 0.01; end;
+steady;
+stoch_simul(order=1) Y C;
+`;
+test('a comment on a declared name is its description; each kind is counted in declaration order', () => {
+  const r = L.lintMod(DESC), C = r.symbols.get('C'), E = r.symbols.get('E');
+  assert.deepEqual([C.desc, C.number, C.of, C.kindWord, C.eqs], ['consumption', 1, 3, 'variable', 2]);
+  assert.deepEqual([E.desc, E.number, E.kindWord], ['technology shock', 1, 'shock']);
+  assert.equal(r.symbols.get('K').desc, 'capital stock');
+  assert.deepEqual(r.labels.map(l => l.text), ['variable 1', 'variable 2', 'variable 3', 'shock 1']);
+});
+test('a typed number that does not match is a note, with "Change to 3"', () => {
+  const r = L.lintMod(DESC), d = r.diagnostics.filter(x => x.rule === 'desc.number');
+  assert.equal(d.length, 1); assert.equal(d[0].severity, 'info'); assert.equal(at(DESC, d[0]), '4');
+  assert.ok(!L.lintMod(apply(DESC, d[0].fixes[0])).diagnostics.some(x => x.rule === 'desc.number'));
+});
+test('equations are numbered in model order, with the name from a tag, a comment after or a comment line above', () => {
+  assert.deepEqual(L.lintMod(DESC).equations.map(e => `${e.n}:${e.desc}`), ['1:Euler equation', '2:production', '3:Capital']);
+});
+test('blocks: declarations, parameter values, model, shocks, commands, with titles from the comment above and checks', () => {
+  const s = L.lintMod(DESC).sections;
+  assert.deepEqual(s.map(x => `${x.label}|${x.title || ''}|${x.summary}`), ['Declarations|Small model|3 variables · 1 shock · 2 parameters', 'Parameter values|Calibration|every parameter has a value', 'model||3 equations · 3 variables in var', 'shocks||1 of 1 shock with a variance', 'Commands||steady · stoch_simul']);
+  assert.ok(s.every((x, i) => !i || x.from > s[i - 1].to), 'cards do not overlap');
+  const bad = L.lintMod(DESC.replace('  [name=', '  Y = C\n  [name='));
+  assert.ok(bad.sections.find(x => x.label === 'model').errors > 0, 'a card counts the errors inside it');
+});
+test('"Make these Dynare labels": comments become long_name, the number stays in the comment', () => {
+  const r = L.lintMod(DESC); let t = DESC; for (const c of [...L.commentsToLongNames(DESC, r)].sort((a, b) => b.from - a.from)) t = t.slice(0, c.from) + c.insert + t.slice(c.to);
+  assert.match(t, /C \(long_name='consumption'\)\s+\/\/ 1\n/); assert.match(t, /varexo E \(long_name='technology shock'\);\n/);
+  const r2 = L.lintMod(t); assert.equal(r2.symbols.get('C').desc, 'consumption'); assert.deepEqual(r2.diagnostics.filter(d => d.severity === 'error').map(d => d.rule), []);
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

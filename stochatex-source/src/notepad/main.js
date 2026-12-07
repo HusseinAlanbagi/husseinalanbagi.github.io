@@ -4,16 +4,16 @@
 // BroadcastChannel). Unsaved text is kept in the browser, so a closed tab loses nothing.
 // The checks, colours and autocomplete come from ../../stochatex/dynare/lib (plain modules, tested in Node).
 import { EditorState, Compartment, StateEffect, StateField, RangeSetBuilder, EditorSelection } from '@codemirror/state';
-import { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection, Decoration, highlightSpecialChars, rectangularSelection } from '@codemirror/view';
+import { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection, Decoration, WidgetType, hoverTooltip, highlightSpecialChars, rectangularSelection } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab, toggleComment, indentLess } from '@codemirror/commands';
-import { StreamLanguage, syntaxHighlighting, HighlightStyle, bracketMatching, indentOnInput, indentService, indentUnit } from '@codemirror/language';
+import { StreamLanguage, syntaxHighlighting, HighlightStyle, bracketMatching, indentOnInput, indentService, indentUnit, codeFolding, foldEffect, unfoldEffect, foldedRanges } from '@codemirror/language';
 import { autocompletion, completionKeymap, closeBrackets, closeBracketsKeymap, snippetCompletion, acceptCompletion, startCompletion } from '@codemirror/autocomplete';
 import { linter, lintGutter, forceLinting, nextDiagnostic, setDiagnostics } from '@codemirror/lint';
 import { highlightSelectionMatches } from '@codemirror/search';
 import { tags as t } from '@lezer/highlight';
 import { findBar } from '../findbar.js';
 import { h, icon, modal, toast, menu, promptBox, confirmBox, download } from '../ui.js';
-import { lintMod, contextAt, tokenize } from '../../../stochatex/dynare/lib/mod-lint.js';
+import { lintMod, contextAt, tokenize, commentsToLongNames } from '../../../stochatex/dynare/lib/mod-lint.js';
 import { BLOCKS, DECLS, COMMANDS, FUNCTIONS, SHOCK_WORDS, PRIORS } from '../../../stochatex/dynare/lib/dynare-words.js';
 import { parseMod, makePrinter } from '../../../stochatex/modules/lib/dynare.js';
 
@@ -120,15 +120,99 @@ const symField = StateField.define({
 });
 const MARK = { endo: Decoration.mark({ class: 'cm-dy-endo' }), exo: Decoration.mark({ class: 'cm-dy-exo' }), exo_det: Decoration.mark({ class: 'cm-dy-exo' }), param: Decoration.mark({ class: 'cm-dy-param' }), local: Decoration.mark({ class: 'cm-dy-local' }), trend: Decoration.mark({ class: 'cm-dy-endo' }) };
 const LEAD = Decoration.mark({ class: 'cm-dy-lag lead' }), LAG = Decoration.mark({ class: 'cm-dy-lag lag' });
+// descriptions read from comments ("C // consumption 1"): the // and a typed number fade, the description reads
+// as a label, and a small tag gives the notepad's own count ("variable 1"); equations get "eq. 3"
+const FAINT = Decoration.mark({ class: 'cm-dy-faint' }), DESC = Decoration.mark({ class: 'cm-dy-desc' });
+class Tag extends WidgetType {
+  constructor(text, bad, title) { super(); this.text = text; this.bad = bad; this.title = title; }
+  eq(o) { return o.text === this.text && o.bad === this.bad && o.title === this.title; }
+  toDOM() { return h('span', { class: 'cm-dy-tag' + (this.bad ? ' bad' : ''), title: this.title || '' }, this.text); }
+  ignoreEvent() { return false; }
+}
 function symbolDecorations(text, result) {
   const ranges = [];
-  for (const tk of tokenize(text)) if (tk.t === 'id') { const s = result.symbols.get(tk.v); if (s && MARK[s.type]) ranges.push([tk.from, tk.to, MARK[s.type]]); }
-  for (const l of result.lags) if (l.to <= text.length) ranges.push([l.from, l.to, l.lag > 0 ? LEAD : LAG]);
-  ranges.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-  const b = new RangeSetBuilder(); let last = -1;
-  for (const [f, to, d] of ranges) { if (f < last) continue; b.add(f, to, d); last = to; }
-  return b.finish();
+  for (const tk of tokenize(text)) if (tk.t === 'id') { const s = result.symbols.get(tk.v); if (s && MARK[s.type]) ranges.push(MARK[s.type].range(tk.from, tk.to)); }
+  for (const l of result.lags) if (l.to <= text.length) ranges.push((l.lag > 0 ? LEAD : LAG).range(l.from, l.to));
+  if (prefs.get('labels', true)) {
+    for (const l of result.labels || []) {
+      const c = l.comment;
+      if (c) {
+        if (c.markTo > c.from) ranges.push(FAINT.range(c.from, c.markTo));
+        if (c.desc && c.descTo > c.descFrom) ranges.push(DESC.range(c.descFrom, c.descTo));
+        if (c.numFrom >= 0) ranges.push(FAINT.range(c.numFrom, c.numTo));
+      }
+      ranges.push(Decoration.widget({ widget: new Tag(l.text, l.bad, l.bad ? `Your comment says ${c.num}; in the order of the declarations ${l.name} is ${l.text}` : `${l.name} is ${l.text} in the order of the declarations`), side: 1 }).range(l.at));
+    }
+    for (const e of result.equations || []) ranges.push(Decoration.widget({ widget: new Tag(`eq. ${e.n}${e.last > e.n ? '–' + e.last : ''}`, false, `Equation ${e.n}${e.last > e.n ? '–' + e.last + ' (an @#for loop)' : ''} of the model, as Dynare numbers it${e.desc ? ': ' + e.desc : ''}`), side: 1 }).range(e.lineEnd));
+  }
+  return Decoration.set(ranges.filter(r => r.from <= text.length && r.to <= text.length), true);
 }
+
+// ---- the file as blocks (cards) ----------------------------------------------------------------------------------
+const setCards = StateEffect.define();
+const cardField = StateField.define({
+  create: () => Decoration.none,
+  update(deco, tr) { for (const e of tr.effects) if (e.is(setCards)) return e.value; return tr.docChanged ? deco.map(tr.changes) : deco; },
+  provide: (f) => EditorView.decorations.from(f),
+});
+const kindClass = (sec) => sec.kind !== 'block' ? sec.kind : sec.name === 'model' || sec.name === 'model_replace' ? 'model' : /shocks|shock_paths/.test(sec.name) ? 'shocks' : /^estimated_params/.test(sec.name) ? 'estim' : /^(initval|endval|histval|steady_state_model)$/.test(sec.name) ? 'values' : 'other';
+class CardHead extends WidgetType {
+  constructor(sec, folded) { super(); this.sec = sec; this.folded = folded; this.key = JSON.stringify([sec.label, sec.title, sec.summary, sec.ok, sec.errors, sec.warnings, folded]); }
+  eq(o) { return o.key === this.key; }
+  toDOM(view) {
+    const sec = this.sec;
+    const fold = h('button', { class: 'dp-fold', title: this.folded ? 'Show this block' : 'Fold this block', 'aria-label': this.folded ? 'Show' : 'Fold', onMousedown: (e) => { e.preventDefault(); toggleFold(view, this.sec); } }, this.folded ? '▸' : '▾');
+    return h('div', { class: 'dp-card-head k-' + kindClass(sec) }, h('div', { class: 'in' }, fold,
+      h('span', { class: 'lb' + (sec.kind === 'block' ? ' mono' : '') }, sec.label), sec.title ? h('span', { class: 'tt' }, sec.title) : null,
+      h('span', { class: 'sp' }),
+      sec.errors ? h('span', { class: 'bd err' }, `${sec.errors} error${sec.errors > 1 ? 's' : ''}`) : null, sec.warnings ? h('span', { class: 'bd warn' }, `${sec.warnings} slip${sec.warnings > 1 ? 's' : ''}`) : null,
+      sec.summary ? h('span', { class: 'sm' + (sec.ok === true ? ' ok' : sec.ok === false ? ' no' : '') }, (sec.ok === true ? '✓ ' : sec.ok === false ? '✗ ' : '') + sec.summary) : null));
+  }
+  ignoreEvent() { return true; }
+  get estimatedHeight() { return 34; }
+}
+function foldRange(state, sec) { const first = state.doc.lineAt(Math.min(sec.from, state.doc.length)); const to = Math.min(sec.to, state.doc.length); return first.to < to ? { from: first.to, to } : null; }
+function isFolded(state, sec) { const r = foldRange(state, sec); if (!r) return false; let f = false; foldedRanges(state).between(r.from, r.to, (a, b) => { if (a === r.from && b === r.to) f = true; }); return f; }
+function toggleFold(view, sec) {
+  const r = foldRange(view.state, sec); if (!r) return;
+  view.dispatch({ effects: isFolded(view.state, sec) ? unfoldEffect.of(r) : foldEffect.of(r) });
+  setTimeout(() => cur?.result && drawCardsNow(), 0);
+}
+function cardDecorations(state, result) {
+  if (!prefs.get('cards', true) || !result?.sections?.length) return Decoration.none;
+  const doc = state.doc, ranges = [];
+  for (const sec of result.sections) {
+    if (sec.from > doc.length) continue;
+    const k = 'k-' + kindClass(sec), a = doc.lineAt(sec.from).number, b = doc.lineAt(Math.min(sec.to, doc.length)).number;
+    ranges.push(Decoration.widget({ widget: new CardHead(sec, isFolded(state, sec)), block: true, side: -1 }).range(doc.line(a).from));
+    for (let i = a; i <= b; i++) ranges.push(Decoration.line({ class: `dp-card ${k}${i === b ? ' dp-card-last' : ''}` }).range(doc.line(i).from));
+  }
+  return Decoration.set(ranges, true);
+}
+function drawCardsNow() { if (!cur?.result) return; view.dispatch({ effects: setCards.of(cardDecorations(view.state, cur.result)) }); stickyHead(); }
+// the header of the block at the top of the window stays in sight while a long block scrolls
+function stickyHead() {
+  const el = $('sticky'); const r = cur?.result;
+  if (!el || !r || !prefs.get('cards', true)) { if (el) el.hidden = true; return; }
+  const top = view.scrollDOM.scrollTop + 2, blk = view.lineBlockAtHeight(top), pos = blk.from;
+  const sec = r.sections.find(x => pos > x.from && pos <= x.to && view.state.doc.lineAt(Math.min(x.from, view.state.doc.length)).from < pos);
+  if (!sec || view.lineBlockAt(Math.min(sec.to, view.state.doc.length)).bottom - top < 40) { el.hidden = true; return; }
+  const w = new CardHead(sec, false).toDOM(view);
+  el.replaceChildren(w); el.hidden = false;
+  el.style.left = (view.contentDOM.getBoundingClientRect().left - $('editor').getBoundingClientRect().left) + 'px';
+  el.onclick = () => { view.dispatch({ effects: EditorView.scrollIntoView(sec.from, { y: 'start', yMargin: 4 }) }); };
+}
+
+// a card with the description, number and use of a declared name, on hover
+const nameHover = hoverTooltip((v, pos) => {
+  const r = cur?.result; if (!r) return null;
+  const l = v.state.doc.lineAt(pos), text = l.text;
+  let a = pos - l.from, b = a; while (a > 0 && /\w/.test(text[a - 1])) a--; while (b < text.length && /\w/.test(text[b])) b++;
+  const name = text.slice(a, b), sy = r.symbols.get(name); if (!sy || a === b) return null;
+  return { pos: l.from + a, end: l.from + b, above: true, create: () => ({ dom: h('div', { class: 'dp-name' },
+    h('div', { class: 'n' }, h('b', { class: 'cm-dy-' + (sy.type === 'exo_det' ? 'exo' : sy.type) }, name), sy.desc ? ' — ' + sy.desc : ''),
+    h('div', { class: 'm' }, [sy.number ? `${sy.kindWord} ${sy.number} of ${sy.of}` : sy.kindWord, sy.type === 'param' ? null : `in ${sy.eqs} equation${sy.eqs === 1 ? '' : 's'}`, sy.tex ? `LaTeX: ${sy.tex}` : null].filter(Boolean).join(' · '))) }) };
+}, { hoverTime: 350 });
 
 // ---- the checks, shown as underlines with hover cards and one-click fixes -------------------------------------
 let tabs = [], cur = null;                 // cur: the active tab
@@ -142,7 +226,7 @@ function runChecks(view) {
   try { r = lintMod(text, { readFile: includeReader(tab), off: new Set([...offAll(), ...offFile(tab)]) }); }
   catch (e) { console.error('Dynare notepad: the check failed', e); return []; }
   lastResult = r; tab.result = r;
-  setTimeout(() => { if (cur === tab && view.state.doc.toString() === text) { view.dispatch({ effects: setSyms.of(symbolDecorations(text, r)) }); drawProblems(); drawOutline(); drawCounts(); } }, 0);
+  setTimeout(() => { if (cur === tab && view.state.doc.toString() === text) { view.dispatch({ effects: [setSyms.of(symbolDecorations(text, r)), setCards.of(cardDecorations(view.state, r))] }); stickyHead(); drawProblems(); drawOutline(); drawCounts(); } }, 0);
   const len = view.state.doc.length;
   return r.diagnostics.map(d => ({
     from: Math.min(d.from, len), to: Math.min(Math.max(d.to, d.from), len), severity: d.severity,
@@ -227,7 +311,7 @@ const fb = findBar({
 function extensions() {
   return [
     lineNumbersFor(), highlightActiveLineGutter(), highlightSpecialChars(), history(), drawSelection(), rectangularSelection(), indentOnInput(), bracketMatching(), closeBrackets(),
-    highlightActiveLine(), highlightSelectionMatches(), fb.extension, lintGutter(), modLang, syntaxHighlighting(style), theme, symField, indent, indentUnit.of('  '),
+    highlightActiveLine(), highlightSelectionMatches(), fb.extension, lintGutter(), modLang, syntaxHighlighting(style), theme, symField, cardField, codeFolding({ placeholderDOM: (v, onclick) => h('span', { class: 'cm-foldPlaceholder', title: 'Folded: click to show', onClick: onclick }, '…') }), nameHover, indent, indentUnit.of('  '),
     wrapC.of(prefs.get('wrap', false) ? EditorView.lineWrapping : []),
     autocompletion({ override: [completions], activateOnTyping: true, icons: true }),
     linter(runChecks, { delay: 350 }),
@@ -237,7 +321,7 @@ function extensions() {
       { key: 'Mod-o', run: () => (openPicker(), true), preventDefault: true }, { key: 'Alt-n', run: (v) => nextDiagnostic(v) },
       { key: 'F2', run: () => (renameSymbol(), true) }, { key: 'Mod-g', run: () => (goToLine(), true), preventDefault: true },
       { key: 'Mod-/', run: toggleComment }, { key: 'Mod-=', run: () => (fontSize(1), true) }, { key: 'Mod--', run: () => (fontSize(-1), true) },
-      { key: 'Alt-w', run: () => (closeTab(cur), true) }, { key: 'Mod-Space', run: startCompletion },
+      { key: 'Alt-w', run: () => (closeTab(cur), true) }, { key: 'Mod-Shift-b', run: () => (toggleCards(), true), preventDefault: true }, { key: 'Mod-Space', run: startCompletion },
       ...closeBracketsKeymap, ...defaultKeymap, ...historyKeymap, ...completionKeymap, indentWithTab, { key: 'Shift-Tab', run: indentLess },
     ]),
     EditorView.updateListener.of((u) => { if (u.docChanged) changed(); if (u.selectionSet || u.docChanged) drawCursor(u.state); }),
@@ -245,6 +329,8 @@ function extensions() {
 }
 function lineNumbersFor() { return numC.of(prefs.get('numbers', true) ? lineNumbers() : []); }
 const view = new EditorView({ parent: $('editor'), state: EditorState.create({ doc: '', extensions: extensions() }) });
+$('editor').append(h('div', { id: 'sticky', class: 'dp-sticky', hidden: true, title: 'Go to the start of this block' }));
+let stickyRaf = 0; view.scrollDOM.addEventListener('scroll', () => { cancelAnimationFrame(stickyRaf); stickyRaf = requestAnimationFrame(stickyHead); });
 document.documentElement.style.setProperty('--dp-size', prefs.get('size', 14) + 'px');
 function fontSize(d) { const s = Math.max(10, Math.min(24, prefs.get('size', 14) + d)); prefs.set('size', s); document.documentElement.style.setProperty('--dp-size', s + 'px'); view.requestMeasure(); }
 
@@ -605,6 +691,16 @@ function copyLatex() {
   copyLatex.last = tex;
   navigator.clipboard?.writeText(tex).then(() => toast(`Copied ${out.length} equation${out.length === 1 ? '' : 's'} as LaTeX.`), () => modal({ title: 'LaTeX', body: h('textarea', { style: { width: '100%', height: '30vh', font: '12px var(--mono)' } }, tex), buttons: [{ label: 'Close' }] }));
 }
+function toggleCards() { prefs.set('cards', !prefs.get('cards', true)); if (!prefs.get('cards', true)) view.dispatch({ effects: unfoldAll(view.state) }); drawCardsNow(); toast(prefs.get('cards', true) ? 'Shown as blocks.' : 'Shown as plain text.'); }
+const unfoldAll = (state) => { const out = []; foldedRanges(state).between(0, state.doc.length, (a, b) => { out.push(unfoldEffect.of({ from: a, to: b })); }); return out; };
+async function makeLabels() {
+  const r = cur?.result; if (!r) return;
+  const changes = commentsToLongNames(view.state.doc.toString(), r);
+  const n = changes.length / 2;
+  if (!n) return toast('No comment descriptions to turn into labels (or every name already has a long_name).');
+  if (!(await confirmBox('Make these Dynare labels', `${n} description${n === 1 ? '' : 's'} from comments become long_name='…' after the name (a typed number stays in the comment). Dynare then uses them in its output and LaTeX tables. Ctrl+Z undoes it.`, 'Make labels'))) return;
+  view.dispatch({ changes: changes.sort((a, b) => a.from - b.from), userEvent: 'input.labels' }); view.focus();
+}
 function checksOff() {
   const all = [...offAll()], file = cur ? [...offFile(cur)] : [];
   if (!all.length && !file.length) return toast('No checks are switched off.');
@@ -633,7 +729,10 @@ $('moreBtn').onclick = () => menu($('moreBtn'), [
   '-', { label: 'Tidy the layout', title: 'Indent blocks, one equation per line, spaces around =', onClick: tidy, disabled: !cur },
   { label: 'Copy as LaTeX', title: 'The selected equations (or the one at the cursor), for the paper', onClick: copyLatex, disabled: !cur },
   { label: 'Rename a name…', hint: 'F2', onClick: renameSymbol, disabled: !cur }, { label: 'Go to line…', hint: `${MOD}+G`, onClick: goToLine, disabled: !cur },
-  '-', { label: (prefs.get('wrap', false) ? '✓ ' : '') + 'Wrap long lines', onClick: () => { const w = !prefs.get('wrap', false); prefs.set('wrap', w); view.dispatch({ effects: wrapC.reconfigure(w ? EditorView.lineWrapping : []) }); } },
+  { label: 'Make these Dynare labels…', title: 'C // consumption becomes C (long_name=\'consumption\'): Dynare then shows the description in its output', onClick: makeLabels, disabled: !cur },
+  '-', { label: (prefs.get('cards', true) ? '✓ ' : '') + 'Show as blocks', hint: `${MOD}+⇧+B`, onClick: toggleCards },
+  { label: (prefs.get('labels', true) ? '✓ ' : '') + 'Numbers and descriptions', title: 'variable 1, eq. 3 …, and comments read as descriptions', onClick: () => { prefs.set('labels', !prefs.get('labels', true)); if (cur?.result) view.dispatch({ effects: setSyms.of(symbolDecorations(view.state.doc.toString(), cur.result)) }); } },
+  { label: (prefs.get('wrap', false) ? '✓ ' : '') + 'Wrap long lines', onClick: () => { const w = !prefs.get('wrap', false); prefs.set('wrap', w); view.dispatch({ effects: wrapC.reconfigure(w ? EditorView.lineWrapping : []) }); } },
   { label: (prefs.get('numbers', true) ? '✓ ' : '') + 'Line numbers', onClick: () => { const w = !prefs.get('numbers', true); prefs.set('numbers', w); view.dispatch({ effects: numC.reconfigure(w ? lineNumbers() : []) }); } },
   { label: 'Bigger text', hint: `${MOD}+=`, onClick: () => fontSize(1) }, { label: 'Smaller text', hint: `${MOD}+-`, onClick: () => fontSize(-1) },
   { label: 'Checks switched off…', onClick: checksOff },
@@ -669,6 +768,6 @@ $('moreBtn').onclick = () => menu($('moreBtn'), [
   if (q.get('project') && q.get('file')) { await openProjectFile(q.get('project'), q.get('file'), q.get('name')); window.history.replaceState(null, '', location.pathname); }
   else { const a = tabs.find(x => x.key === prefs.get('active')); if (a) switchTo(a); }
   drawWelcome();
-  window.__dynpad = { view, tabs: () => tabs, cur: () => cur, folder, result: () => cur?.result, lint: lintMod, linkFolder, openFolderFile, save, tidy, copyLatex, refresh: async () => { for (const tb of [...tabs]) await refreshTab(tb); }, open: (name, text) => addTab({ key: 'new:' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), kind: 'new', name, path: name, saved: '' }, text) };
+  window.__dynpad = { toggleCards, makeLabels, view, tabs: () => tabs, cur: () => cur, folder, result: () => cur?.result, lint: lintMod, linkFolder, openFolderFile, save, tidy, copyLatex, refresh: async () => { for (const tb of [...tabs]) await refreshTab(tb); }, open: (name, text) => addTab({ key: 'new:' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), kind: 'new', name, path: name, saved: '' }, text) };
   document.body.classList.add('ready');
 })();
