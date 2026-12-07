@@ -783,7 +783,7 @@ export function lintMod(source, { readFile, off = new Set() } = {}) {
     while (from > 0) {
       const ln = lineOfPos(from - 1);
       if (ln.from <= prevTo || !/^\s*(\/\/|%)/.test(ln.text) || (header && ln.from <= header.to)) break;
-      if (!title) { const t = ln.text.replace(/^\s*(\/\/+|%+)/, '').replace(/^[\s\-=*#~_]+|[\s\-=*#~_]+$/g, ''); if (t) title = t; }
+      if (!title) { const t = ln.text.replace(/^\s*(\/\/+|%+)/, '').replace(/^[\s\-=*#~_]+|[\s\-=*#~_]+$/g, ''); if (t) { title = t; const at = ln.from + ln.text.indexOf(t); sec.titleRange = { from: at, to: at + t.length, was: t }; } }
       from = ln.from;
     }
     sec.from = from; sec.title = title;
@@ -875,7 +875,7 @@ export function lintMod(source, { readFile, off = new Set() } = {}) {
         if (isOp(ts[k], '#')) { push({ type: 'eq', local: ts[k + 1]?.v || '', first: firstLine, codeFrom: lineCodeFrom, codeTo: lineCodeTo }); pos = next; continue; }
         const e = eqByFrom.get(one.from);
         // a comment line just above that names this equation: its name shows in the row, so the line itself stays quiet
-        if (firstLine && e?.descFrom === 'above') { const prev = rows[rows.length - 1]; if (prev && prev.type === 'note' && prev.to + 1 === ln.from) prev.type = 'faint'; }
+        if (firstLine && e?.descFrom === 'above') { const prev = rows[rows.length - 1]; if (prev && prev.type === 'note' && prev.to + 1 === ln.from) { prev.type = 'faint'; prev.named = true; } }
         push({ type: 'eq', n: e?.n ?? null, last: e?.last ?? null, name: e?.desc || null, eqFrom: e?.from ?? null, first: firstLine, codeFrom: lineCodeFrom, codeTo: lineCodeTo });
         pos = next; continue;
       }

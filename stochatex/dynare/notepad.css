@@ -90,7 +90,9 @@ body.dp { margin: 0; display: flex; flex-direction: column; background: var(--pa
 .dp-card-head { padding-top: 12px; margin-right: 14px; }
 .dp-card-head .in { display: flex; align-items: center; gap: 8px; height: 26px; padding: 0 10px 0 4px; background: color-mix(in srgb, var(--k) 10%, var(--paper)); border: 1px solid var(--line); border-left: 3px solid var(--k); border-bottom: 0; border-top-right-radius: 8px; font: 12px var(--ui); color: var(--muted); }
 .dp-card-head .lb { font-weight: 600; color: var(--k); } .dp-card-head .lb.mono { font-family: var(--mono); }
-.dp-card-head .tt { color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .dp-card-head .sp { flex: 1; }
+.dp-card-head .tt { color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: 4px; padding: 0 4px; cursor: text; min-width: 60px; }
+.dp-card-head .tt:hover { background: var(--accent-soft); } .dp-card-head .tt.none { color: var(--faint); font-style: italic; opacity: 0; } .dp-card-head:hover .tt.none { opacity: 1; } .dp-card-head .tt.none:empty::before { content: attr(data-empty); }
+.dp-card-head .tt.editing { overflow: visible; background: none; min-width: 260px; } .dp-card-head .tt .dp-desc-in { height: 20px; font-size: 12.5px; } .dp-card-head .sp { flex: 1; }
 .dp-card-head .sm { white-space: nowrap; } .dp-card-head .sm.ok { color: var(--ok); } .dp-card-head .sm.no { color: var(--err); font-weight: 600; }
 .dp-card-head .bd { border-radius: 999px; padding: 0 8px; font-weight: 600; font-size: 11px; line-height: 17px; } .dp-card-head .bd.err { background: color-mix(in srgb, var(--err) 14%, var(--paper)); color: var(--err); } .dp-card-head .bd.warn { background: color-mix(in srgb, var(--warn) 14%, var(--paper)); color: var(--warn); }
 .dp-fold { border: 0; background: none; padding: 0 4px; color: var(--muted); font-size: 11px; cursor: pointer; } .dp-fold:hover { color: var(--ink); }

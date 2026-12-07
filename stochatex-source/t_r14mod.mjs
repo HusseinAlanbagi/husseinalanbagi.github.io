@@ -135,6 +135,12 @@ ok(rowsText.some(x => x.startsWith('1|Euler equation|C = BETTA*C(+1)')), 'equati
 ok(rowsText.includes('1|consumption|C|1') && rowsText.includes('3|capital stock|K|10'), 'initval as # | description | variable | value');
 ok((await p.$$eval('.dp-row .hd', e => e.map(x => x.textContent))).some(t => /#DescriptionVariables · 3Equations/.test(t)), 'column headings, the description right after # in every table');
 ok(await p.$eval('.dp-row .n.bad', e => e.textContent) === '3', 'the # of K is amber (its comment says 4)');
+
+{ const seen = await p.evaluate(() => [...document.querySelectorAll('.cm-line')].map(l => l.textContent).filter(t => /^\s*\/\/.*(Calibration|Euler equation)/.test(t))); ok(!seen.length, 'a comment that titles a block or names an equation is not repeated below its header: ' + JSON.stringify(seen)); }
+await p.evaluate(() => [...document.querySelectorAll('.cm-content .dp-card-head')].find(x => /Parameter values/.test(x.textContent)).querySelector('.tt').dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))); await sleep(200);
+await p.evaluate(() => document.querySelector('.dp-desc-in').select()); await p.keyboard.type('Parameter calibration'); await p.keyboard.press('Enter'); await sleep(1300);
+ok((await p.evaluate(() => window.__dynpad.view.state.doc.toString())).includes('// ---- Parameter calibration ----'), 'the block title is edited in its header and written into the comment');
+await p.evaluate(() => { const v = window.__dynpad.view; v.dispatch({ selection: { anchor: v.state.doc.length } }); }); await sleep(300);
 await p.screenshot({ path: '/tmp/r14_cols.png' });
 await p.evaluate(() => { const v = window.__dynpad.view; const i = v.state.doc.toString().indexOf('Y = ALPHA'); v.dispatch({ selection: { anchor: i } }); }); await sleep(300);
 ok(!(await p.$$eval('.dp-row .rw', e => e.map(x => x.textContent))).some(t => /production/.test(t)) && await p.evaluate(() => [...document.querySelectorAll('.cm-line')].some(l => /\+ E; \/\/ production/.test(l.textContent))), 'the equation under the cursor shows its text, both of its lines');

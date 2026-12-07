@@ -161,6 +161,17 @@ const cardField = StateField.define({
   provide: (f) => EditorView.decorations.from(f),
 });
 const kindClass = (sec) => sec.kind !== 'block' ? sec.kind : sec.name === 'model' || sec.name === 'model_replace' ? 'model' : /shocks|shock_paths/.test(sec.name) ? 'shocks' : /^estimated_params/.test(sec.name) ? 'estim' : /^(initval|endval|histval|steady_state_model)$/.test(sec.name) ? 'values' : 'other';
+// the card's title (the comment line just above the block): edited here, written back into that comment; a card
+// without one offers "add a title", which adds a // comment line above the block
+function cardTitle(view, sec) {
+  const el = h('span', { class: 'tt ed' + (sec.title ? '' : ' none'), title: sec.title ? 'Click to edit this title (the comment above the block)' : 'Add a title (a // comment above the block)', 'data-empty': 'add a title' }, sec.title || '');
+  el.addEventListener('mousedown', (e) => {
+    e.preventDefault(); e.stopPropagation(); if (el.classList.contains('editing')) return;
+    if (sec.titleRange) return editCell(view, el, sec.title, { range: sec.titleRange });
+    editCell(view, el, '', { insertLine: sec.from });
+  });
+  return el;
+}
 class CardHead extends WidgetType {
   constructor(sec, folded) { super(); this.sec = sec; this.folded = folded; this.key = JSON.stringify([sec.label, sec.title, sec.summary, sec.ok, sec.errors, sec.warnings, folded]); }
   eq(o) { return o.key === this.key; }
@@ -168,7 +179,7 @@ class CardHead extends WidgetType {
     const sec = this.sec;
     const fold = h('button', { class: 'dp-fold', title: this.folded ? 'Show this block' : 'Fold this block', 'aria-label': this.folded ? 'Show' : 'Fold', onMousedown: (e) => { e.preventDefault(); toggleFold(view, this.sec); } }, this.folded ? '▸' : '▾');
     return h('div', { class: 'dp-card-head k-' + kindClass(sec) }, h('div', { class: 'in' }, fold,
-      h('span', { class: 'lb' + (sec.kind === 'block' ? ' mono' : '') }, sec.label), sec.title ? h('span', { class: 'tt' }, sec.title) : null,
+      h('span', { class: 'lb' + (sec.kind === 'block' ? ' mono' : '') }, sec.label), cardTitle(view, sec),
       h('span', { class: 'sp' }),
       sec.errors ? h('span', { class: 'bd err' }, `${sec.errors} error${sec.errors > 1 ? 's' : ''}`) : null, sec.warnings ? h('span', { class: 'bd warn' }, `${sec.warnings} slip${sec.warnings > 1 ? 's' : ''}`) : null,
       sec.summary ? h('span', { class: 'sm' + (sec.ok === true ? ' ok' : sec.ok === false ? ' no' : '') }, (sec.ok === true ? '✓ ' : sec.ok === false ? '✗ ' : '') + sec.summary) : null));
@@ -241,6 +252,7 @@ function descChange(view, target, text) {
   const doc = view.state.doc, src = doc.toString(), r = cur?.result; if (!r) return null;
   const clean = text.replace(/\s+/g, ' ').trim();
   const rep = (from, to, insert) => ({ from, to, insert });
+  if (target.insertLine != null) { if (!clean) return null; const ln = doc.lineAt(target.insertLine); const ind = /^\s*/.exec(ln.text)[0]; return rep(ln.from, ln.from, `${ind}// ${clean}\n`); }
   if (target.range) { if (src.slice(target.range.from, target.range.to) !== target.range.was) return null; const sp = !target.range.was && src[target.range.from - 1] === ':' ? ' ' : ''; return rep(target.range.from, target.range.to, sp + clean); }
   if (target.eq) {
     const e = target.eq;
@@ -268,7 +280,7 @@ function editCell(view, el, current, target) {
     if (done) return; done = true;
     if (save && input.value.trim() !== (current || '').trim()) {
       const ch = descChange(view, target, input.value);
-      if (ch) { view.dispatch({ changes: ch, userEvent: 'input.description' }); toast(target.range ? 'Saved in the title section. Ctrl+Z undoes it.' : 'Description saved in the file. Ctrl+Z undoes it.'); }
+      if (ch) { view.dispatch({ changes: ch, userEvent: 'input.description' }); toast(target.range || target.insertLine != null ? 'Saved in the file. Ctrl+Z undoes it.' : 'Description saved in the file. Ctrl+Z undoes it.'); }
       else toast('Could not write this description here: edit it in the text.', 'err');
     } else { el.classList.remove('editing'); el.replaceChildren(current || ''); }
     view.focus();
@@ -445,7 +457,7 @@ function rowDecorations(state, rows, result) {
     const header = r.type === 'head' ? true : r.type === 'decl' ? !!r.kw : r.type === 'calib' ? (prevTable !== 'calib' || gap) : false;
     prevTable = tbl; prevTo = r.to;
     if (raw(r)) continue;
-    if (r.type === 'faint') { out.push(FAINT_LINE.range(r.from)); continue; }
+    if (r.type === 'faint') { if (r.title || r.named) { if (r.to > r.from) out.push(Decoration.replace({ block: true }).range(r.from, r.to)); } else out.push(FAINT_LINE.range(r.from)); continue; }
     if (r.to === r.from) continue;
     // a line with an error or a slip stays as text, so its underline and fixes are in sight
     if ((result.diagnostics || []).some(x => x.severity !== 'info' && x.from <= r.stmtTo && x.to >= r.stmtFrom)) continue;
