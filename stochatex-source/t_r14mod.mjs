@@ -236,9 +236,11 @@ await p.evaluate(() => document.querySelector('.dp-title-card .st').dispatchEven
 ok(await p.evaluate(() => { const v = window.__dynpad.view, r = window.__dynpad.result(); const first = r.diagnostics.find(d => d.severity === 'error'); return first && v.state.selection.main.head === first.from; }), 'clicking the status goes to the first problem');
 const LONGHEAD = "// =====================\n// A model\n// line one\n// line two\n// line three\n// line four\n// =====================\nvar y;\n";
 await p.evaluate((t) => window.__dynpad.open('longhead.mod', t), LONGHEAD); await sleep(1200);
-ok((await p.$$('.dp-title-card .dl')).length === 2 && /Show all 4 lines/.test(await p.$eval('.dp-title-card .lnk', e => e.textContent)), 'a long description shows two lines and "Show all 4 lines"');
-await p.evaluate(() => document.querySelector('.dp-title-card .lnk').dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))); await sleep(400);
-ok((await p.$$('.dp-title-card .dl')).length === 4, 'Show all shows every line');
+ok((await p.$$('.dp-title-card .dl')).length === 4 && !(await p.$('.dp-title-card .lnk')), 'the whole description shows, with no Show all / Show less');
+await p.evaluate((t) => window.__dynpad.open('sup.mod', t), "// =====================\n// A model\n// Author: A. Researcher\n// University: Some University\n// Supervisor: Prof. B. Adviser\n// Supervisor: Dr C. Second\n// =====================\nvar y;\n"); await sleep(1200);
+const sp = await p.$eval('.dp-title-card', e => ({ sup: e.querySelector('.sup')?.textContent, bold: [...e.querySelectorAll('.bv.strong')].map(x => x.textContent + ':' + getComputedStyle(x).fontWeight) }));
+ok(sp.sup === 'SupervisorsProf. B. Adviser·Dr C. Second' && sp.bold.join('|') === 'A. Researcher:600|Some University:600|Prof. B. Adviser:600|Dr C. Second:600', 'the name and the university in bold; supervisors on a line of their own, in bold: ' + JSON.stringify(sp));
+await p.screenshot({ path: '/tmp/r14_sup.png', clip: { x: 0, y: 40, width: 1100, height: 260 } });
 await p.evaluate((t) => window.__dynpad.open('bare.mod', t), 'var y; varexo e;\nmodel;\ny = e;\nend;\n'); await sleep(900);
 await p.evaluate(() => window.__dynpad.titleSection()); await sleep(1200);
 ok(/^\/\/ ={73}\n\/\/ Title of the model\n/.test(await docNow()) && await p.evaluate(() => { const v = window.__dynpad.view, s = v.state.selection.main; return v.state.doc.sliceString(s.from, s.to) === 'Title of the model'; }), 'Add a title section puts one at the top, with the title selected');

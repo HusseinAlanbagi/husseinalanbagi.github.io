@@ -131,7 +131,8 @@ body.dp { margin: 0; display: flex; flex-direction: column; background: var(--pa
 .dp-title-card { margin: 0; padding: 14px 18px 12px; border: 1px solid var(--line); border-top: 3px solid var(--accent); border-radius: 8px; background: var(--card-bg); font-family: var(--ui); max-width: 1000px; }
 .dp-title-card .top { display: flex; align-items: flex-start; gap: 12px; } .dp-title-card .tw { flex: 1; min-width: 0; }
 .dp-title-card .tt { font-size: 19px; font-weight: 600; color: var(--ink); line-height: 1.35; }
-.dp-title-card .by { font-size: 13px; color: var(--muted); margin-top: 2px; } .dp-title-card .by .dot { margin: 0 6px; color: var(--faint); }
+.dp-title-card .by { font-size: 13px; color: var(--muted); margin-top: 2px; } .dp-title-card .bv.strong { font-weight: 600; color: var(--ink); }
+.dp-title-card .sup { font-size: 13px; color: var(--muted); margin-top: 1px; } .dp-title-card .sup .k { color: var(--faint); margin-right: 8px; } .dp-title-card .sup .dot { margin: 0 6px; color: var(--faint); } .dp-title-card .by .dot { margin: 0 6px; color: var(--faint); }
 .dp-title-card .st { flex: none; border: 0; border-radius: 999px; padding: 2px 11px; font: 600 12px var(--ui); cursor: pointer; }
 .dp-title-card .st.ok { background: color-mix(in srgb, var(--ok) 14%, var(--paper)); color: var(--ok); cursor: default; }
 .dp-title-card .st.err { background: color-mix(in srgb, var(--err) 14%, var(--paper)); color: var(--err); }

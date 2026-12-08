@@ -395,7 +395,7 @@ class RowWidget extends WidgetType {
 // to run it with Copy, "Add a field" and when it was saved. What is written lives in the comment block and is edited
 // on the card; the facts and the status are worked out from the file.
 const BYLINE = [/^(authors?|names?|by)$/i, /^(university|universities|institution|affiliation|department|faculty|school)$/i, /^(date|created|updated|last updated)$/i, /^dynare$/i];
-const FIELD_CHOICES = ['Author', 'University', 'Date', 'Dynare', 'Email', 'Version', 'Notes', 'Calibration', 'Data'];
+const FIELD_CHOICES = ['Author', 'University', 'Supervisor', 'Date', 'Dynare', 'Email', 'Version', 'Notes', 'Calibration', 'Data'];
 const openDesc = new Set();       // title cards showing every description line (by tab)
 const hhmm = (t) => { const d = new Date(t); return d.getHours().toString().padStart(2, '0') + ':' + d.getMinutes().toString().padStart(2, '0'); };
 function titleInfo(result) {
@@ -424,16 +424,20 @@ class TitleCard extends WidgetType {
     // byline: the first author, university, date and Dynare fields, in that order; the other fields below
     const by = [], used = new Set();
     for (const re of BYLINE) { const f = hd.fields.find(x => re.test(x.key) && !used.has(x)); if (f) { used.add(f); by.push(f); } }
+    const sup = hd.fields.filter(f => /^supervisors?$/i.test(f.key)); sup.forEach(f => used.add(f));
     const others = hd.fields.filter(f => !used.has(f));
-    const byline = by.length ? h('div', { class: 'by' }, ...by.flatMap((f, i) => [i ? h('span', { class: 'dot' }, '·') : null, /^dynare$/i.test(f.key) ? h('span', {}, 'Dynare ') : null, ed('span', 'bv', f.value, f.from, f.key.toLowerCase(), f.key)])) : null;
+    // the author's name and the university in bold
+    const strong = (f) => BYLINE[0].test(f.key) || BYLINE[1].test(f.key);
+    const byline = by.length ? h('div', { class: 'by' }, ...by.flatMap((f, i) => [i ? h('span', { class: 'dot' }, '·') : null, /^dynare$/i.test(f.key) ? h('span', {}, 'Dynare ') : null, ed('span', 'bv' + (strong(f) ? ' strong' : ''), f.value, f.from, f.key.toLowerCase(), f.key)])) : null;
+    // supervisors: a line of their own, names in bold
+    const supLine = sup.length ? h('div', { class: 'sup' }, h('span', { class: 'k' }, sup.length > 1 || /,| and /.test(sup[0].value) ? 'Supervisors' : 'Supervisor'),
+      ...sup.flatMap((f, i) => [i ? h('span', { class: 'dot' }, '·') : null, ed('span', 'bv strong', f.value, f.from, 'name', f.key)])) : null;
     // status: errors, slips, or ready
     const status = info.errors ? ['err', `${info.errors} error${info.errors > 1 ? 's' : ''}`] : info.slips ? ['warn', `${info.slips} slip${info.slips > 1 ? 's' : ''}`] : ['ok', '✓ Ready to run'];
     const chip = h('button', { class: 'st ' + status[0], title: info.first != null ? 'Go to the first problem' : 'StochaTeX’s checks found nothing; Dynare has the final word',
       onMousedown: stop(() => { if (info.first != null) { view.dispatch({ selection: { anchor: info.first }, scrollIntoView: true }); view.focus(); } }) }, status[1]);
     // the description: two lines, then "Show all"
-    const many = hd.desc.length > 2, shown = many && !info.open ? hd.desc.slice(0, 2) : hd.desc;
-    const desc = h('div', { class: 'dsc' }, ...shown.map(d => ed('div', 'dl', d.text, d.from, '')),
-      many ? h('button', { class: 'lnk', onMousedown: stop(() => { if (!cur) return; openDesc.has(cur.key) ? openDesc.delete(cur.key) : openDesc.add(cur.key); refreshTitle(); }) }, info.open ? 'Show less' : `Show all ${hd.desc.length} lines`) : null);
+    const desc = hd.desc.length ? h('div', { class: 'dsc' }, ...hd.desc.map(d => ed('div', 'dl', d.text, d.from, ''))) : null;
     // facts worked out from the file
     const tile = (n, l, cls = '', title = '') => h('div', { class: 'tile ' + cls, title }, h('div', { class: 'n' }, n), h('div', { class: 'l' }, l));
     const balanced = st.equations === st.endogenous;
@@ -452,7 +456,7 @@ class TitleCard extends WidgetType {
     const add = h('button', { class: 'add', onMousedown: stop((e) => addField(view, hd, e.currentTarget)) }, '+ Add a field');
     // the space around the card is padding on a wrapper, not margin: the editor measures a widget without its margins
     return h('div', { class: 'dp-title-wrap' }, h('div', { class: 'dp-title-card' },
-      h('div', { class: 'top' }, h('div', { class: 'tw' }, ed('div', 'tt', hd.title, hd.titleFrom, 'Title of the model'), byline), chip),
+      h('div', { class: 'top' }, h('div', { class: 'tw' }, ed('div', 'tt', hd.title, hd.titleFrom, 'Title of the model'), byline, supLine), chip),
       desc, extra, facts, run,
       h('div', { class: 'foot' }, add, h('span', { class: 'sv' }, info.saved), h('span', { class: 'sp' }),
         h('button', { class: 'raw', title: 'Edit the comment lines themselves', onMousedown: stop(() => { view.dispatch({ selection: { anchor: hd.titleFrom ?? hd.from } }); view.focus(); }) }, 'Edit as text'))));

@@ -993,7 +993,7 @@ const ordinal = (d) => { const s = ['th', 'st', 'nd', 'rd'], v = d % 100; return
 export function headerTemplate(date = new Date()) {
   const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
   const rule = '// ' + '='.repeat(73);
-  return [rule, '// Title of the model', '// What the model is about, in a line or two', '// Author: ', '// University: ', `// Date: ${ordinal(date.getDate())} ${months[date.getMonth()]} ${date.getFullYear()}`, '// Dynare: 7.2', rule, '', ''].join('\n');
+  return [rule, '// Title of the model', '// What the model is about, in a line or two', '// Author: ', '// University: ', '// Supervisor: ', `// Date: ${ordinal(date.getDate())} ${months[date.getMonth()]} ${date.getFullYear()}`, '// Dynare: 7.2', rule, '', ''].join('\n');
 }
 
 // Dynare's own labels: "C // consumption 1" -> "C (long_name='consumption')". Returns the changes.
