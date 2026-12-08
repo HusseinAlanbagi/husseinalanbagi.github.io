@@ -276,6 +276,9 @@ test('the title section: title, description lines and fields; not part of the fi
   assert.equal(L.parseHeader('%%%%%%%%%%%%%%%%%%%%\n% Standard New Keynesian\n%%%%%%%%%%%%%%%%%%%%\nvar y;\n').title, 'Standard New Keynesian', '%%%% rules');
   assert.equal(L.parseHeader('//////////////////////\n// A model\n//////////////////////\n').title, 'A model', '//// rules');
   assert.equal(L.parseHeader('// ==\n// A\n// ==\n'), null, 'too short to be a rule');
+  const loose = L.parseHeader('// ==========\n// A model\n// Hussein Alanbagi\n// University of Baghdad\n// Supervised by Prof. B. Adviser\n// Supervisors - Dr C and Dr D\n// ==========\n');
+  assert.deepEqual(loose.fields.map(f => `${f.key}=${f.value}`), ['University=University of Baghdad', 'Supervisor=Prof. B. Adviser', 'Supervisor=Dr C and Dr D'], 'without colons: a university line, Supervised by …');
+  assert.deepEqual(loose.desc.map(d => d.text), ['Hussein Alanbagi']);
   const tpl = L.headerTemplate(new Date(2026, 11, 7)); assert.match(tpl, /Date: 7th December 2026/); assert.equal(L.parseHeader(tpl + 'var y;\n').title, 'Title of the model');
 });
 console.log(`\n${passed} passed, ${failed} failed`);

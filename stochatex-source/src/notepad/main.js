@@ -424,7 +424,7 @@ class TitleCard extends WidgetType {
     // byline: the first author, university, date and Dynare fields, in that order; the other fields below
     const by = [], used = new Set();
     for (const re of BYLINE) { const f = hd.fields.find(x => re.test(x.key) && !used.has(x)); if (f) { used.add(f); by.push(f); } }
-    const sup = hd.fields.filter(f => /^supervisors?$/i.test(f.key)); sup.forEach(f => used.add(f));
+    const sup = hd.fields.filter(f => /^(supervisors?|co-?supervisors?|second supervisor|supervised by|advisors?|co-?advisors?)$/i.test(f.key)); sup.forEach(f => used.add(f));
     const others = hd.fields.filter(f => !used.has(f));
     // the author's name and the university in bold
     const strong = (f) => BYLINE[0].test(f.key) || BYLINE[1].test(f.key);
@@ -468,12 +468,13 @@ function addField(view, hd, anchor) {
   const have = new Set(hd.fields.map(f => f.key.toLowerCase()));
   const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'], d = new Date();
   const value = { Date: `${d.getDate()} ${months[d.getMonth()]} ${d.getFullYear()}`, Dynare: '7.2' };
-  menu(anchor, [{ heading: 'Add a field' }, ...FIELD_CHOICES.filter(k => !have.has(k.toLowerCase())).map(k => ({ label: k, onClick: () => {
+  const nSup = hd.fields.filter(f => /supervis|advis/i.test(f.key)).length;
+  menu(anchor, [{ heading: 'Add a field' }, ...FIELD_CHOICES.filter(k => k === 'Supervisor' || !have.has(k.toLowerCase())).map(k => ({ label: k === 'Supervisor' && nSup ? 'Another supervisor' : k, onClick: () => {
     // a new comment line just above the closing rule (or above the last line, when the rule ends it)
     const doc = view.state.doc, closing = doc.lineAt(Math.min(hd.to, doc.length));
     const at = closing.from;
     view.dispatch({ changes: { from: at, insert: `// ${k}: ${value[k] || ''}\n` }, userEvent: 'input.title' });
-    setTimeout(() => { const el = document.querySelector(`.dp-title-card [data-key="${k}"]`); if (el) el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); }, 700);
+    setTimeout(() => { const els = document.querySelectorAll(`.dp-title-card [data-key="${k}"]`), el = els[els.length - 1]; if (el) el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); }, 700);
   } })), ...(FIELD_CHOICES.every(k => have.has(k.toLowerCase())) ? [{ label: 'Every field is there', disabled: true, onClick: () => {} }] : [])]);
 }
 const FAINT_LINE = Decoration.line({ class: 'dp-faint-line' });

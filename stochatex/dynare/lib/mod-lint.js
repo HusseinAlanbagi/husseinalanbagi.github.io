@@ -952,7 +952,7 @@ export function lintMod(source, { readFile, off = new Set() } = {}) {
 // a ruled line: // ====, // ----, %%%%%%%%, //////// … (at least five rule characters)
 const RULE = /^\s*(?:\/\/|%)[\s=\-*#~_/%]*$/;
 const isRule = (t) => RULE.test(t) && (t.replace(/\s/g, '').match(/[=\-*#~_/%]/g) || []).length >= 7;
-const FIELD_KEYS = /^(authors?|names?|by|university|universities|institution|affiliation|department|faculty|school|supervisors?|e-?mail|contact|date|created|updated|last updated|version|dynare|matlab|octave|notes?|references?|paper|source|licen[cs]e|project|title|model|description|status|data|calibration|estimation)$/i;
+const FIELD_KEYS = /^(authors?|names?|by|university|universities|institution|affiliation|department|faculty|school|supervisors?|co-?supervisors?|second supervisor|supervised by|advisors?|co-?advisors?|e-?mail|contact|date|created|updated|last updated|version|dynare|matlab|octave|notes?|references?|paper|source|licen[cs]e|project|title|model|description|status|data|calibration|estimation)$/i;
 export function parseHeader(source) {
   const lines = []; let p = 0;
   while (p <= source.length) { const e = source.indexOf('\n', p); const end = e < 0 ? source.length : e; lines.push({ from: p, to: end, text: source.slice(p, end) }); if (e < 0) break; p = e + 1; }
@@ -985,6 +985,11 @@ export function parseHeader(source) {
       continue;
     }
     if (!h.title) { h.title = t; h.titleFrom = textFrom; continue; }
+    // written without a colon: "Supervised by Prof. X", "Supervisor Prof. X", "Supervisors - A and B"
+    const sv = /^(supervised by|co-?supervised by|co-?supervisors?|supervisors?|advisors?|advised by)\b\s*[-–—]?\s*(.+)$/i.exec(t);
+    if (sv && sv[2].trim()) { const v = sv[2].trim(); h.fields.push({ key: 'Supervisor', value: v, from: textFrom + t.lastIndexOf(v), line: l.from }); continue; }
+    // a line that names a university, college or institute (and has no colon) is the university
+    if (!t.includes(':') && t.length < 90 && /\b(universit(y|ies|é|à|ät|ad)|college|institute|école|school of|faculty of|department of)\b/i.test(t) && !h.fields.some(f => /^(university|institution|affiliation)$/i.test(f.key))) { h.fields.push({ key: 'University', value: t, from: textFrom, line: l.from }); continue; }
     h.desc.push({ text: t, from: textFrom });
   }
   return h;
@@ -993,7 +998,7 @@ const ordinal = (d) => { const s = ['th', 'st', 'nd', 'rd'], v = d % 100; return
 export function headerTemplate(date = new Date()) {
   const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
   const rule = '// ' + '='.repeat(73);
-  return [rule, '// Title of the model', '// What the model is about, in a line or two', '// Author: ', '// University: ', '// Supervisor: ', `// Date: ${ordinal(date.getDate())} ${months[date.getMonth()]} ${date.getFullYear()}`, '// Dynare: 7.2', rule, '', ''].join('\n');
+  return [rule, '// Title of the model', '// What the model is about, in a line or two', '// Author: ', '// University: ', '// Supervisor: ', '// Supervisor: ', `// Date: ${ordinal(date.getDate())} ${months[date.getMonth()]} ${date.getFullYear()}`, '// Dynare: 7.2', rule, '', ''].join('\n');
 }
 
 // Dynare's own labels: "C // consumption 1" -> "C (long_name='consumption')". Returns the changes.
