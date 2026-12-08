@@ -796,6 +796,28 @@ async function save() {
     tab.saved = text; tab.savedAt = Date.now(); await kv.del('draft:' + tab.key); drawSave(); drawTabs(); refreshTitle();
   } catch (e) { setSave('err', `Not saved: ${e.message}`); toast(`Could not save ${tab.name}: ${e.message}`, 'err'); }
 }
+// a copy of the text as a .txt file (to send, print or keep); the open file is not changed and stays the open file
+async function saveTxt() {
+  const tab = cur; if (!tab) return;
+  const text = view.state.doc.toString(), name = tab.name.replace(/\.[^.]*$/, '') + '.txt';
+  if (folder.dir && folder.granted) {
+    const n = await promptBox(`Save a copy as .txt in “${folder.dir.name}”`, 'File name', name); if (!n) return;
+    const fn = /\.txt$/i.test(n) ? n : n + '.txt';
+    try {
+      let exists = false; try { await folder.dir.getFileHandle(fn); exists = true; } catch {}
+      if (exists && !(await confirmBox('Replace?', `${fn} already exists in the folder. Replace it?`, 'Replace', true))) return;
+      const hd = await folder.dir.getFileHandle(fn, { create: true }); const w = await hd.createWritable(); await w.write(text); await w.close();
+      saveTxt.last = fn; toast(`Saved a copy as ${fn} in ${folder.dir.name}.`);
+    } catch (e) { toast(`Could not save ${fn}: ${e.message}`, 'err'); }
+    return;
+  }
+  if (window.showSaveFilePicker) {
+    let hd; try { hd = await window.showSaveFilePicker({ id: 'stochatex-txt', suggestedName: name, types: [{ description: 'Text file', accept: { 'text/plain': ['.txt'] } }] }); } catch { return; }
+    try { const w = await hd.createWritable(); await w.write(text); await w.close(); toast(`Saved a copy as ${hd.name}.`); } catch (e) { toast(`Could not save: ${e.message}`, 'err'); }
+    return;
+  }
+  download(new Blob([text], { type: 'text/plain' }), name);
+}
 async function saveAs() {
   const tab = cur; if (!tab) return;
   const text = view.state.doc.toString();
@@ -1057,7 +1079,7 @@ $('openBtn').onclick = () => menu($('openBtn'), [
 $('saveBtn').onclick = save;
 $('moreBtn').append(icon('more'));
 $('moreBtn').onclick = () => menu($('moreBtn'), [
-  { label: 'Save as…', hint: `${MOD}+⇧+S`, onClick: saveAs, disabled: !cur }, { label: 'Download', onClick: () => cur && download(new Blob([view.state.doc.toString()], { type: 'text/plain' }), cur.name), disabled: !cur },
+  { label: 'Save as…', hint: `${MOD}+⇧+S`, onClick: saveAs, disabled: !cur }, { label: 'Save a copy as .txt…', title: 'The same text in a .txt file; this file stays as it is', onClick: saveTxt, disabled: !cur }, { label: 'Download', onClick: () => cur && download(new Blob([view.state.doc.toString()], { type: 'text/plain' }), cur.name), disabled: !cur },
   '-', { label: 'Tidy the layout', title: 'Indent blocks, one equation per line, spaces around =', onClick: tidy, disabled: !cur },
   { label: 'Copy as LaTeX', title: 'The selected equations (or the one at the cursor), for the paper', onClick: copyLatex, disabled: !cur },
   { label: 'Rename a name…', hint: 'F2', onClick: renameSymbol, disabled: !cur }, { label: 'Go to line…', hint: `${MOD}+G`, onClick: goToLine, disabled: !cur },
@@ -1112,6 +1134,6 @@ addEventListener('focus', checkVersion); setInterval(checkVersion, 10 * 60 * 100
   if (q.get('project') && q.get('file')) { await openProjectFile(q.get('project'), q.get('file'), q.get('name')); window.history.replaceState(null, '', location.pathname); }
   else { const a = tabs.find(x => x.key === prefs.get('active')); if (a) switchTo(a); }
   drawWelcome();
-  window.__dynpad = { titleSection, toggleCards, makeLabels, view, tabs: () => tabs, cur: () => cur, folder, result: () => cur?.result, lint: lintMod, linkFolder, openFolderFile, save, tidy, copyLatex, refresh: async () => { for (const tb of [...tabs]) await refreshTab(tb); }, open: (name, text) => addTab({ key: 'new:' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), kind: 'new', name, path: name, saved: '' }, text) };
+  window.__dynpad = { saveTxt, titleSection, toggleCards, makeLabels, view, tabs: () => tabs, cur: () => cur, folder, result: () => cur?.result, lint: lintMod, linkFolder, openFolderFile, save, tidy, copyLatex, refresh: async () => { for (const tb of [...tabs]) await refreshTab(tb); }, open: (name, text) => addTab({ key: 'new:' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), kind: 'new', name, path: name, saved: '' }, text) };
   document.body.classList.add('ready');
 })();

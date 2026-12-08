@@ -93,6 +93,11 @@ ok(/Saved in/.test(await p.$eval('#saveState', e => e.textContent)), 'and says S
 await sleep(1100);
 await p.evaluate(async () => { const d = await (await navigator.storage.getDirectory()).getDirectoryHandle('matlab'); const w = await (await d.getFileHandle('model.mod')).createWritable(); await w.write('// changed in MATLAB\nvar y; varexo e;\n@#include "params.inc"\nmodel;\ny = rho*y(-1) + e;\nend;\n'); await w.close(); await window.__dynpad.refresh(); }); await sleep(500);
 ok(await p.evaluate(() => window.__dynpad.view.state.doc.toString().startsWith('// changed in MATLAB')), 'a file changed outside is loaded again when the window comes back');
+await p.evaluate(() => { window.__prompt = window.prompt; }); 
+await p.evaluate(() => { window.__dynpad.saveTxt(); }); await sleep(400);
+await p.evaluate(() => { const i = document.querySelector('.modal-back input'); if (i) { i.value = 'model.txt'; } [...document.querySelectorAll('.modal-back button')].find(b => /OK|Save|Done/i.test(b.textContent))?.click(); }); await sleep(800);
+const txt = await p.evaluate(async () => { const d = await (await navigator.storage.getDirectory()).getDirectoryHandle('matlab'); try { return await (await (await d.getFileHandle('model.txt')).getFile()).text(); } catch { return null; } });
+ok(txt && txt.startsWith('// changed in MATLAB') && await p.evaluate(() => window.__dynpad.cur().name) === 'model.mod', 'Save a copy as .txt writes model.txt in the folder; model.mod stays the open file');
 await p.screenshot({ path: '/tmp/r14_folder.png' });
 
 
